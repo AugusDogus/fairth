@@ -1,6 +1,7 @@
 FROM docker.io/oven/bun:1.3.14-debian AS build
 WORKDIR /build
 COPY package.json bun.lock tsconfig.base.json ./
+COPY patches ./patches
 COPY apps/companion/package.json ./apps/companion/
 COPY apps/web/package.json apps/web/tsconfig.json apps/web/next.config.ts apps/web/postcss.config.mjs apps/web/components.json apps/web/next-env.d.ts ./apps/web/
 COPY apps/android-worker/package.json apps/android-worker/tsconfig.json ./apps/android-worker/
