@@ -56,11 +56,44 @@ appliance_image="$(env_value FAIRTH_IMAGE "${appliance_image}")"
 redroid_image="$(env_value REDROID_IMAGE "${redroid_image}")"
 network_name="$(env_value FAIRTH_NETWORK "${network_name}")"
 
+project_git() {
+  # Unraid shares are often owned by another user, which makes git refuse the
+  # repository unless it is marked safe. Trust only this checkout.
+  git -c safe.directory="${project_dir}" -C "${project_dir}" "$@"
+}
+
+source_revision() {
+  local revision
+  if ! command -v git >/dev/null 2>&1 || ! project_git rev-parse --git-dir >/dev/null 2>&1; then
+    printf 'unknown'
+    return
+  fi
+  revision="$(project_git rev-parse HEAD)"
+  if [[ -n "$(project_git status --porcelain)" ]]; then
+    revision="${revision}-dirty"
+  fi
+  printf '%s' "${revision}"
+}
+
 build_appliance() {
+  local revision
   require_runtime
+  revision="$(source_revision)"
+  if [[ "${revision}" == *-dirty && "${FAIRTH_ALLOW_DIRTY_BUILD:-}" != 1 ]]; then
+    printf '%s\n' \
+      'Refusing to build Fairth from uncommitted changes:' \
+      "$(project_git status --short)" \
+      '' \
+      'Commit or stash them so the image matches a known revision.' \
+      'Set FAIRTH_ALLOW_DIRTY_BUILD=1 to build anyway.' >&2
+    return 1
+  fi
   "${runtime}" build \
+    --build-arg "FAIRTH_REVISION=${revision}" \
+    --build-arg "FAIRTH_CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --tag "${appliance_image}" \
     "${project_dir}"
+  printf 'Built %s from revision %s.\n' "${appliance_image}" "${revision}"
 }
 
 check_host() {
@@ -324,6 +357,7 @@ case "${command_name}" in
     ;;
   status)
     "${runtime}" ps --filter "name=^${container_name}$" --filter "name=^${android_container_name}$"
+    "${runtime}" inspect --format 'Fairth revision: {{index .Config.Labels "org.opencontainers.image.revision"}} (built {{index .Config.Labels "org.opencontainers.image.created"}})' "${container_name}"
     "${runtime}" exec "${container_name}" bun -e 'for (const [name,url] of [["web","http://127.0.0.1:3000/health"],["worker","http://127.0.0.1:3001/ready"]]) { try { const response=await fetch(url); console.log(name, response.status, await response.text()); } catch (error) { console.log(name, "unreachable", error.message); } }'
     "${runtime}" exec "${android_container_name}" getprop sys.boot_completed
     ;;

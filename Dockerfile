@@ -51,6 +51,19 @@ RUN chmod 0755 \
     && chmod 1777 /tmp/.X11-unix \
     && chown bun:bun /data /incoming
 USER bun
+# Replace the labels inherited from the Bun base image. bin/fairth-android
+# passes the git commit and build time so a running container identifies its
+# source.
+ARG FAIRTH_REVISION=unknown
+ARG FAIRTH_CREATED=unknown
+LABEL org.opencontainers.image.title="Fairth" \
+      org.opencontainers.image.description="Self-hosted photo backup bridge for Google Photos" \
+      org.opencontainers.image.source="https://github.com/AugusDogus/fairth" \
+      org.opencontainers.image.url="https://github.com/AugusDogus/fairth" \
+      org.opencontainers.image.version="${FAIRTH_REVISION}" \
+      org.opencontainers.image.revision="${FAIRTH_REVISION}" \
+      org.opencontainers.image.licenses="NOASSERTION" \
+      org.opencontainers.image.created="${FAIRTH_CREATED}"
 EXPOSE 3000 6080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=3 \
   CMD ["/usr/bin/curl", "--fail", "--silent", "http://127.0.0.1:3000/health"]

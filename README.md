@@ -215,6 +215,17 @@ Direct health probes:
 curl http://127.0.0.1:3000/health
 ```
 
+To update a running appliance, pull the new commit and rebuild. `up` refuses to replace existing containers, so stop them first. Named volumes keep Fairth's data and the Android account across the restart:
+
+```bash
+git pull --ff-only
+bin/fairth-android build
+bin/fairth-android down
+bin/fairth-android up
+```
+
+`bin/fairth-android build` refuses to build from a checkout with uncommitted changes so that every image matches a known commit. It records that commit and the build time in the image's `org.opencontainers.image.revision` and `org.opencontainers.image.created` labels, and `bin/fairth-android status` prints them for the running container. Set `FAIRTH_ALLOW_DIRTY_BUILD=1` to build uncommitted changes anyway; the revision then ends in `-dirty`.
+
 `/health` reports web liveness. `bin/fairth-android status` checks the private Android worker readiness endpoint, which returns HTTP 503 until Android has booted and Google Photos is installed. The owner onboarding page additionally checks the Android account registry for the presence of a Google account and reports whether Fairth successfully verified Photos backup. It never reads Google credentials.
 
 Plan for 4 to 8 GB of RAM, 2 to 4 CPU cores, and enough host storage for Android data plus the incoming and archive trees. KVM is not used by Redroid. Binder support and privileged container access are required.
