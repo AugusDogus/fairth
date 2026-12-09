@@ -23,6 +23,7 @@ Fairth deploys as two containers on a private Docker network. The non-privileged
 - Expo SDK 57 app with MediaLibrary selection and a local Kotlin module for native scanning, queueing, LAN-first uploads, and WorkManager scheduling
 - Owner-only onboarding status in the Next.js app, with an embedded private Android viewer for Google sign-in
 - Automatic APK, Magisk module, LSPosed, and PixelMask artifact provisioning
+- An MCP server, so AI clients approved in the browser can check status, run setup, manage phones, and upload photos
 
 ## Important runtime facts
 
@@ -166,6 +167,30 @@ Large media uses this resumable protocol:
 Incomplete sessions stay under `/incoming/.uploads` and can resume after service restarts. Completed files are atomically moved to `/incoming/ready` with a metadata sidecar.
 
 For direct NAS copies, set `INCOMING_PATH` to a writable Unraid share such as `/mnt/user/photos-incoming`, then write media to its `drop` directory. The Android worker waits until size and modification time remain unchanged for `ANDROID_WORKER_STABLE_FOR_MS`. Imported or duplicate source files move to the dated `/incoming/archive` tree rather than being deleted.
+
+## MCP
+
+Fairth is a remote [Model Context Protocol](https://modelcontextprotocol.io) server at `<PUBLIC_BASE_URL>/api/mcp` (Streamable HTTP). AI clients such as Claude Code, Codex, Cursor, and Executor can check the appliance, run setup, manage phones, and send photos to Google Photos.
+
+Add the address as a remote MCP server in your client. For Claude Code:
+
+```bash
+claude mcp add --transport http fairth https://unraid.example-tailnet.ts.net/api/mcp
+```
+
+The client registers itself and opens Fairth in your browser. Sign in as the owner, check the client name and return address, and approve it. **AI clients** in the owner pages lists connected clients, with when each was approved and last refreshed its access, and disconnects them; a disconnected client's tokens stop working at once.
+
+| Scope | Tools |
+| --- | --- |
+| `fairth:read` | `get_status` (Android, Google apps, Magisk, LSPosed, PixelMask, Google account, Photos), `get_progress` (import queue and Google Photos upload), `list_imports` (history with errors, by status or SHA-256), `list_devices` (paired phones and when each was last seen) |
+| `fairth:manage` | `configure_photos`, `open_google_account` (returns the viewer link; the owner enters Google credentials there), `reconcile_provisioning`, `retry_failed_imports`, `create_pairing_link`, `approve_device`, `revoke_device` |
+| `fairth:upload` | `upload_media` (from a public URL or up to 8 MB of base64), `create_upload_link` (a one-time URL to `PUT` a local or large file, valid for one hour) |
+
+A client asks for all three scopes. Calling a tool outside the approved scopes returns `403 insufficient_scope`, so the client can ask you to approve more. `upload_media` fetches only public internet addresses, checked at connection time and on every redirect, so a client cannot use Fairth to reach your LAN or tailnet; upload those files with `create_upload_link` instead. Uploads accept the file types the Android worker imports and are deduplicated by SHA-256 like any other upload.
+
+OAuth needs HTTPS outside `localhost`, so MCP turns on by default only when `PUBLIC_BASE_URL` is HTTPS, such as a Tailscale Serve address. On a plain-HTTP LAN address it stays off, and `/api/mcp` explains why. Set `FAIRTH_MCP_ENABLED=false` to turn it off, or `true` to make startup fail rather than leave it off. Approved clients stay stored either way.
+
+Access tokens last one hour and refresh tokens 30 days, rotating on each use. Clients that run several instances from one grant, such as Executor, can present a refresh token a sibling just rotated and receive the same response for an hour; a copy rotated longer ago is refused for a day without revoking the grant, and later reuse revokes it. Better Auth's OAuth provider is patched for that last rule in [`patches/`](patches). Sign-in, registration, and token requests are rate limited.
 
 ## Companion app
 
