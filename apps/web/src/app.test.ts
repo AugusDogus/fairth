@@ -86,6 +86,35 @@ async function fixture() {
 }
 
 describe("web boundaries", () => {
+  test("repairs an auth database created by Better Auth 1.7.0-1.7.2 so the owner can still sign in", async () => {
+    const { authService, config, cleanup } = await fixture();
+    authService.close();
+    // The account table exactly as Better Auth 1.7.1 created it on the first production install.
+    const database = new Database(join(config.authDataRoot, "auth.sqlite"));
+    database.exec(`
+      ALTER TABLE account RENAME TO account_current;
+      CREATE TABLE "account" ("id" text not null primary key, "issuer" text not null, "accountId" text not null, "providerId" text not null, "userId" text not null references "user" ("id") on delete cascade, "accessToken" text, "refreshToken" text, "idToken" text, "accessTokenExpiresAt" date, "refreshTokenExpiresAt" date, "scope" text, "password" text, "createdAt" date not null, "updatedAt" date not null);
+      INSERT INTO account SELECT id, 'credential', accountId, providerId, userId, accessToken, refreshToken, idToken, accessTokenExpiresAt, refreshTokenExpiresAt, scope, password, createdAt, updatedAt FROM account_current;
+      DROP TABLE account_current;
+      CREATE INDEX "account_userId_idx" on "account" ("userId");
+      CREATE UNIQUE INDEX "account_issuer_accountId_uidx" on "account" ("issuer", "accountId");
+    `);
+    database.close();
+
+    const reopened = await createAuthService(config);
+    try {
+      const signIn = await reopened.auth.api.signInEmail({ body: { email: "owner@example.com", password: "correct horse battery staple" } });
+      expect(signIn.user.email).toBe("owner@example.com");
+      const check = new Database(join(config.authDataRoot, "auth.sqlite"), { readonly: true });
+      const columns = check.query<{ name: string }, []>("SELECT name FROM pragma_table_info('account')").all().map((column) => column.name);
+      check.close();
+      expect(columns).not.toContain("issuer");
+    } finally {
+      reopened.close();
+      await cleanup().catch(() => undefined);
+    }
+  });
+
   test("creates a short-lived preapproved companion pairing", async () => {
     const { authService, config, ownerUserId, cleanup } = await fixture();
     try {

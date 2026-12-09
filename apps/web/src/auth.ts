@@ -141,6 +141,23 @@ function deviceCodeChallenge(value: unknown): DeviceCodeChallenge {
   };
 }
 
+/**
+ * Better Auth 1.7.0 to 1.7.2 created a required account.issuer column and a unique index on it. Later
+ * versions never write it, so they refuse to start against such a database. Fairth installs created
+ * on those versions drop both, as the Better Auth 1.7 upgrade guide directs for SQLite. Fairth only
+ * has email and password accounts, so no sign-in connections share a row.
+ */
+export function removeLegacyAccountIssuer(database: Database): boolean {
+  const columns = database.query<{ name: string }, []>("SELECT name FROM pragma_table_info('account')").all();
+  if (!columns.some((column) => column.name === "issuer")) return false;
+  database.transaction(() => {
+    database.run('DROP INDEX IF EXISTS "account_issuer_accountId_uidx"');
+    database.run('ALTER TABLE "account" DROP COLUMN "issuer"');
+  })();
+  console.log(JSON.stringify({ level: "info", event: "auth_schema_migrated", change: "removed account.issuer from Better Auth 1.7.0-1.7.2" }));
+  return true;
+}
+
 export async function createAuthService(config: Config) {
   await mkdir(config.authDataRoot, { recursive: true });
   const configuredSecret = process.env.BETTER_AUTH_SECRET?.trim();
@@ -150,6 +167,7 @@ export async function createAuthService(config: Config) {
   if (secret.length < 32) throw new Error("BETTER_AUTH_SECRET must contain at least 32 characters when explicitly configured.");
 
   const database = new Database(join(config.authDataRoot, "auth.sqlite"), { create: true });
+  removeLegacyAccountIssuer(database);
   const mcpPlugin = mcp({
     loginPage: "/login",
     consentPage: "/consent",
