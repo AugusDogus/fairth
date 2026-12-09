@@ -1,0 +1,61 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createImportDatabase } from "./database.js";
+
+async function withDatabase(run: (database: ReturnType<typeof createImportDatabase>) => Promise<void> | void) {
+  const directory = await mkdtemp(join(tmpdir(), "fairth-database-"));
+  const database = createImportDatabase(directory);
+  try {
+    await run(database);
+  } finally {
+    database.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+const hash = (digit: string) => digit.repeat(64);
+
+describe("import database", () => {
+  test("lists imports newest first in stable pages, optionally by status", () => withDatabase(async (database) => {
+    for (const digit of ["1", "2", "3", "4", "5"]) {
+      database.begin(hash(digit), `/incoming/ready/${digit}.jpg`, `IMG_${digit}.jpg`);
+      if (digit === "2" || digit === "4") database.failure(hash(digit), `adb failed for ${digit}`, Date.now() + 60_000);
+      else database.success(hash(digit));
+      await Bun.sleep(2);
+    }
+
+    const first = database.list({ limit: 2 });
+    expect(first.imports.map((entry) => entry.filename)).toEqual(["IMG_5.jpg", "IMG_4.jpg"]);
+    expect(first.nextCursor).toBeDefined();
+    const second = database.list({ limit: 2, cursor: first.nextCursor });
+    expect(second.imports.map((entry) => entry.filename)).toEqual(["IMG_3.jpg", "IMG_2.jpg"]);
+    const last = database.list({ limit: 2, cursor: second.nextCursor });
+    expect(last.imports.map((entry) => entry.filename)).toEqual(["IMG_1.jpg"]);
+    expect(last.nextCursor).toBeUndefined();
+
+    const failed = database.list({ limit: 10, status: "failed" });
+    expect(failed.imports.map((entry) => entry.sha256)).toEqual([hash("4"), hash("2")]);
+    expect(failed.imports[0]).toMatchObject({ status: "failed", error: "adb failed for 4", attempts: 1 });
+    expect(failed.imports[0]?.nextAttemptAt).toBeDefined();
+    expect(() => database.list({ limit: 1, cursor: "not-a-cursor" })).toThrow("cursor is not valid");
+    expect(database.list({ limit: 10, sha256: hash("3") }).imports.map((entry) => entry.filename)).toEqual(["IMG_3.jpg"]);
+  }));
+
+  test("retries failed imports immediately, one or all, even past the retry limit", () => withDatabase((database) => {
+    for (const digit of ["1", "2", "3"]) {
+      database.begin(hash(digit), `/incoming/ready/${digit}.jpg`, `IMG_${digit}.jpg`);
+      database.begin(hash(digit), `/incoming/ready/${digit}.jpg`, `IMG_${digit}.jpg`);
+      database.failure(hash(digit), "adb failed", Date.now() + 60_000);
+    }
+    database.success(hash("3"));
+
+    expect(database.retryFailed(hash("1"))).toBe(1);
+    expect(database.find(hash("1"))).toMatchObject({ status: "failed", attempts: 0, nextAttemptAt: 0 });
+    expect(database.find(hash("2"))).toMatchObject({ attempts: 2 });
+    expect(database.retryFailed()).toBe(2);
+    expect(database.find(hash("2"))).toMatchObject({ attempts: 0, nextAttemptAt: 0 });
+    expect(database.find(hash("3"))).toMatchObject({ status: "imported", attempts: 2 });
+  }));
+});

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
-import type { ImportProgress } from "@fairth/android-rpc";
+import type { ImportListInput, ImportListPage, ImportProgress } from "@fairth/android-rpc";
 
 export type ImportRecord = Readonly<{
   hash: string;
@@ -11,6 +11,7 @@ export type ImportRecord = Readonly<{
   nextAttemptAt: number;
   error?: string;
   importedAt?: string;
+  updatedAt?: string;
 }>;
 
 function parseRecord(value: unknown): ImportRecord | undefined {
@@ -28,6 +29,7 @@ function parseRecord(value: unknown): ImportRecord | undefined {
     nextAttemptAt: row.next_attempt_at,
     ...(typeof row.error === "string" ? { error: row.error } : {}),
     ...(typeof row.imported_at === "string" ? { importedAt: row.imported_at } : {}),
+    ...(typeof row.updated_at === "string" ? { updatedAt: row.updated_at } : {}),
   };
 }
 
@@ -63,6 +65,35 @@ export function createImportDatabase(dataDirectory: string) {
   const successStatement = database.prepare("UPDATE imports SET status = 'imported', imported_at = ?, error = NULL, updated_at = ? WHERE hash = ?");
   const duplicateStatement = database.prepare("UPDATE imports SET status = 'duplicate', imported_at = ?, error = NULL, updated_at = ? WHERE hash = ?");
   const failureStatement = database.prepare("UPDATE imports SET status = 'failed', next_attempt_at = ?, error = ?, updated_at = ? WHERE hash = ?");
+  // Newest first; the cursor is the last row's (updated_at, hash), so pages stay stable while rows change.
+  const listStatement = database.prepare(`
+    SELECT * FROM imports
+    WHERE (?1 IS NULL OR status = ?1)
+      AND (?5 IS NULL OR hash = ?5)
+      AND (?2 IS NULL OR updated_at < ?2 OR (updated_at = ?2 AND hash < ?3))
+    ORDER BY updated_at DESC, hash DESC
+    LIMIT ?4
+  `);
+  // Clearing attempts lets the importer retry a file it had given up on after its retry limit.
+  const retryStatement = database.prepare(`
+    UPDATE imports SET attempts = 0, next_attempt_at = 0, updated_at = ?1
+    WHERE status = 'failed' AND (?2 IS NULL OR hash = ?2)
+  `);
+
+  function cursorOf(record: ImportRecord): string {
+    return Buffer.from(JSON.stringify([record.updatedAt ?? "", record.hash])).toString("base64url");
+  }
+
+  function parseCursor(cursor: string | undefined): readonly [string, string] | readonly [null, null] {
+    if (cursor === undefined) return [null, null];
+    try {
+      const value: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+      if (Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && typeof value[1] === "string") return [value[0], value[1]];
+    } catch {
+      // Fall through to the error below.
+    }
+    throw new Error("The cursor is not valid. Request the first page again without a cursor.");
+  }
 
   return {
     find(hash: string): ImportRecord | undefined {
@@ -81,6 +112,31 @@ export function createImportDatabase(dataDirectory: string) {
     },
     failure(hash: string, message: string, nextAttemptAt: number): void {
       failureStatement.run(nextAttemptAt, message, new Date().toISOString(), hash);
+    },
+    list(input: ImportListInput): ImportListPage {
+      const [updatedAt, hash] = parseCursor(input.cursor);
+      const rows = listStatement.all(input.status ?? null, updatedAt, hash, input.limit + 1, input.sha256 ?? null)
+        .map(parseRecord)
+        .filter((record): record is ImportRecord => record !== undefined);
+      const page = rows.slice(0, input.limit);
+      const last = page.at(-1);
+      return {
+        imports: page.map((record) => ({
+          sha256: record.hash,
+          filename: record.filename,
+          status: record.status,
+          attempts: record.attempts,
+          ...(record.error === undefined ? {} : { error: record.error }),
+          ...(record.importedAt === undefined ? {} : { importedAt: record.importedAt }),
+          ...(record.updatedAt === undefined ? {} : { updatedAt: record.updatedAt }),
+          ...(record.status === "failed" && record.nextAttemptAt > 0 ? { nextAttemptAt: new Date(record.nextAttemptAt).toISOString() } : {}),
+        })),
+        ...(rows.length > input.limit && last !== undefined ? { nextCursor: cursorOf(last) } : {}),
+      };
+    },
+    /** Returns how many failed imports will be retried on the next scan. */
+    retryFailed(hash?: string): number {
+      return retryStatement.run(new Date().toISOString(), hash ?? null).changes;
     },
     counts(): ImportProgress {
       const rows = database.prepare("SELECT status, COUNT(*) AS count FROM imports GROUP BY status").all();

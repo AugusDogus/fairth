@@ -40,6 +40,8 @@ export function createAndroidController(adb: ReturnTypeAdb, database: ImportData
       return photosConfiguration;
     },
     progress: async () => ({ imports: database.counts(), googlePhotos: await adb.googlePhotosProgress() }),
+    listImports: async (input) => database.list(input),
+    retryFailedImports: async (sha256) => ({ retrying: database.retryFailed(sha256) }),
     reconcileProvisioning,
   };
 }

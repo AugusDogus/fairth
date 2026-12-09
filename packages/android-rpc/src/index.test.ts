@@ -47,6 +47,10 @@ describe("androidRpcRouter", () => {
         imports: { pending: 1, imported: 2, failed: 0, duplicate: 0 },
         googlePhotos: { state: "idle", detail: "Backup is enabled." },
       }),
+      listImports: async (input) => ({
+        imports: [{ sha256: "a".repeat(64), filename: "IMG_1.jpg", status: input.status ?? "imported", attempts: 1 }],
+      }),
+      retryFailedImports: async (sha256) => ({ retrying: sha256 === undefined ? 3 : 1 }),
     };
     const caller = androidRpcRouter.createCaller({ android });
 
@@ -54,5 +58,9 @@ describe("androidRpcRouter", () => {
     expect(await caller.configurePhotos()).toEqual({ ok: true });
     expect(await caller.progress()).toMatchObject({ imports: { pending: 1, imported: 2 } });
     expect(await caller.reconcileProvisioning()).toEqual({ ok: false, message: "Missing artifact." });
+    expect(await caller.listImports({ status: "failed" })).toMatchObject({ imports: [{ status: "failed" }] });
+    expect(await caller.retryFailedImports({})).toEqual({ retrying: 3 });
+    expect(caller.retryFailedImports({ sha256: "not-a-hash" })).rejects.toThrow();
+    expect(caller.listImports({ limit: 500 })).rejects.toThrow();
   });
 });
