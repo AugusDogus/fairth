@@ -1,0 +1,36 @@
+diff --git a/dist/authorize-Bke2Pai_.mjs b/dist/authorize-Bke2Pai_.mjs
+index 8bfe09d..7b5d494 100644
+--- a/dist/authorize-Bke2Pai_.mjs
++++ b/dist/authorize-Bke2Pai_.mjs
+@@ -2535,6 +2535,10 @@ async function handleRefreshTokenGrant(ctx, opts) {
+ 				error: "invalid_grant"
+ 			});
+ 		}
++		if (refreshToken.rotatedAt && new Date(refreshToken.rotatedAt).getTime() + (opts.refreshTokenSupersededInterval ?? 0) * 1e3 >= Date.now()) throw new APIError("BAD_REQUEST", {
++			error_description: "invalid refresh token",
++			error: "invalid_grant"
++		});
+ 		await resolveDpopTokenBinding(ctx, opts, {
+ 			client,
+ 			grantIssuance: { dpopBoundAccessTokensRequired: false },
+diff --git a/dist/oauth-DVZXNLyX.d.mts b/dist/oauth-DVZXNLyX.d.mts
+index b4b734e..b2607a2 100644
+--- a/dist/oauth-DVZXNLyX.d.mts
++++ b/dist/oauth-DVZXNLyX.d.mts
+@@ -1382,6 +1382,16 @@ interface OAuthOptions<Scopes extends readonly Scope[] = InternallySupportedScop
+    * @default 0
+    */
+   refreshTokenReuseInterval?: number;
++  /**
++   * Seconds after rotation that presenting the rotated refresh token is refused
++   * without revoking the family. Clients that keep stale copies, such as an
++   * idle instance sharing a grant, would otherwise revoke every sibling. Later
++   * reuse, and reuse of a token revoked other than by rotation, still revokes
++   * the family.
++   *
++   * @default 0
++   */
++  refreshTokenSupersededInterval?: number;
+   /**
+    * The amount of time in seconds that the authorization code is valid for.
+    *

@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "better-auth": "^1.7.1",
+    "better-auth": "^1.7.30",
     "expo": "~57.0.14",
     "expo-build-properties": "~57.0.12",
     "expo-camera": "~57.0.4",
