@@ -24,6 +24,7 @@ export function OwnerShell({ children, description, heading = "visible", title, 
           <div className="flex items-center gap-3 text-xs text-muted-foreground">
             <a className="hover:text-foreground" href="/onboarding">Setup</a>
             <a className="hover:text-foreground" href="/devices">Devices</a>
+            <a className="hover:text-foreground" href="/ai-clients">AI clients</a>
             <span className="hidden items-center gap-1.5 sm:inline-flex">
               <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
               Private appliance

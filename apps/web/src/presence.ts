@@ -16,6 +16,14 @@ export function createCompanionPresence(authDataRoot: string) {
       await mkdir(directory, { recursive: true });
       await writeFile(join(directory, tokenFilename(token)), `${new Date().toISOString()}\n`, { encoding: "utf8", mode: 0o600 });
     },
+    /** When the companion holding this session last reached Fairth, if it has since pairing. */
+    async lastSeen(token: string): Promise<Date | undefined> {
+      try {
+        return (await stat(join(directory, tokenFilename(token)))).mtime;
+      } catch {
+        return undefined;
+      }
+    },
     async isRecent(token: string, now = Date.now()): Promise<boolean> {
       try {
         const info = await stat(join(directory, tokenFilename(token)));

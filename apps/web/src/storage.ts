@@ -3,7 +3,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { Readable } from "node:stream";
+import { Transform, type Readable } from "node:stream";
 import type { Config } from "./config";
 import { parseSessionRequest, safeFilename, type UploadMetadata, type UploadSession } from "./domain";
 
@@ -167,5 +167,40 @@ export function createUploadStorage(config: Config) {
     }
   }
 
-  return { initialize, createSession, getSession, putChunk, completeSession, acceptDirect };
+  /**
+   * Accepts a body of unknown length, such as a file an MCP client points Fairth at, stopping as soon
+   * as it passes the upload limit. With `exactBytes` or `expectedSha256`, the file is published only if
+   * it has exactly that size or digest, so a truncated transfer is never queued.
+   */
+  async function acceptStream(
+    filename: string,
+    metadata: UploadMetadata,
+    body: Readable,
+    options: Readonly<{ exactBytes?: number; expectedSha256?: string }> = {},
+  ): Promise<{ filename: string; sha256: string; size: number }> {
+    const maxBytes = Math.min(options.exactBytes ?? config.maxUploadBytes, config.maxUploadBytes);
+    const temporary = join(sessionsRoot, `${randomUUID()}.stream.tmp`);
+    await mkdir(dirname(temporary), { recursive: true });
+    let size = 0;
+    const limit = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        size += chunk.length;
+        if (size > maxBytes) callback(new StorageError("invalid", `The file is larger than the ${maxBytes}-byte limit.`));
+        else callback(null, chunk);
+      },
+    });
+    try {
+      await pipeline(body, limit, createWriteStream(temporary, { flags: "wx", mode: 0o600 }));
+      if (size === 0) throw new StorageError("invalid", "The file is empty.");
+      if (options.exactBytes !== undefined && size !== options.exactBytes) {
+        throw new StorageError("invalid", `The upload ended after ${size} bytes; ${options.exactBytes} were expected. Nothing was queued.`);
+      }
+      return { ...(await publish(temporary, filename, metadata, options.expectedSha256?.toLowerCase())), size };
+    } catch (error) {
+      await rm(temporary, { force: true });
+      throw error;
+    }
+  }
+
+  return { initialize, createSession, getSession, putChunk, completeSession, acceptDirect, acceptStream };
 }

@@ -83,7 +83,7 @@ async function* bodyChunks(body: ReadableStream<Uint8Array>): AsyncGenerator<Uin
   }
 }
 
-function uploadBody(request: Request): Readable {
+export function uploadBody(request: Request): Readable {
   if (request.body === null) throw new StorageError("invalid", "Upload request body is required.");
   return Readable.from(bodyChunks(request.body));
 }

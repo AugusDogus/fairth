@@ -1,3 +1,5 @@
+import { isAPIError } from "better-auth/api";
+import { oauthRedirectUrl } from "@/oauth-pages";
 import { formString, redirectWithError, redirectWithHeaders, safeNext, sameOrigin } from "@/owner-http";
 
 export async function POST(request: Request): Promise<Response> {
@@ -9,14 +11,24 @@ export async function POST(request: Request): Promise<Response> {
 
   const body = await request.formData();
   const next = safeNext(formString(body, "next"));
+  // An AI client's signed authorization request, which sign-in continues to the consent page.
+  const oauthQuery = formString(body, "oauth_query");
+  const retry = oauthQuery === "" ? `/login?next=${encodeURIComponent(next)}` : `/login?${oauthQuery}`;
   try {
     const result = await authService.auth.api.signInEmail({
-      body: { email: formString(body, "email"), password: formString(body, "password") },
+      body: {
+        email: formString(body, "email"),
+        password: formString(body, "password"),
+        ...(oauthQuery === "" ? {} : { oauth_query: oauthQuery }),
+      },
       headers: request.headers,
       returnHeaders: true,
     });
-    return redirectWithHeaders(next, result.headers);
-  } catch {
-    return redirectWithError(`/login?next=${encodeURIComponent(next)}`, "The email or password was not accepted.");
+    return redirectWithHeaders(oauthRedirectUrl(result.response) ?? next, result.headers);
+  } catch (error) {
+    if (oauthQuery !== "" && isAPIError(error) && error.body?.error === "invalid_signature") {
+      return redirectWithError("/login", "The AI client's authorization request expired. Start connecting it again.");
+    }
+    return redirectWithError(retry, "The email or password was not accepted.");
   }
 }

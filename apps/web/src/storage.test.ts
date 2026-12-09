@@ -12,7 +12,7 @@ describe("upload storage", () => {
       const storage = createUploadStorage({
         host: "127.0.0.1", port: 1, incomingRoot: root, authDataRoot: root, publicBaseUrl: "http://127.0.0.1:3000",
         androidWorkerUrl: "http://127.0.0.1:3001", androidViewerUrl: "http://127.0.0.1:6080/vnc.html",
-        maxUploadBytes: 100, chunkBytes: 4,
+        maxUploadBytes: 100, chunkBytes: 4, mcpResource: undefined,
       });
       await storage.initialize();
       const session = await storage.createSession({ filename: "hello world.jpg", size: 11, metadata: {} });

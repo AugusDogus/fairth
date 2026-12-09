@@ -21,6 +21,7 @@ async function fixture() {
     publicBaseUrl: "http://127.0.0.1:3000",
     maxUploadBytes: 100,
     chunkBytes: 4,
+    mcpResource: undefined,
   };
   const storage = createUploadStorage(config);
   await storage.initialize();
@@ -44,6 +45,9 @@ async function fixture() {
     throw new Error("Device code response was invalid.");
   }
   const ownerHeaders = new Headers({ cookie: ownerCookie });
+  const ownerSession = await authService.auth.api.getSession({ headers: ownerHeaders });
+  if (ownerSession === null) throw new Error("Owner session was not readable.");
+  const ownerUserId = ownerSession.user.id;
   await authService.auth.api.deviceVerify({ query: { user_code: codeBody.user_code }, headers: ownerHeaders });
   await authService.auth.api.deviceApprove({ body: { userCode: codeBody.user_code }, headers: ownerHeaders });
   const tokenResponse = await authService.auth.handler(new Request("http://127.0.0.1:3000/api/auth/device/token", {
@@ -70,6 +74,7 @@ async function fixture() {
     authorization: { authorization: `Bearer ${accessToken}` },
     config,
     ownerHeaders,
+    ownerUserId,
     revokeCompanion: async () => {
       await authService.auth.api.revokeSession({ body: { token: accessToken }, headers: ownerHeaders });
     },
@@ -82,9 +87,9 @@ async function fixture() {
 
 describe("web boundaries", () => {
   test("creates a short-lived preapproved companion pairing", async () => {
-    const { authService, config, ownerHeaders, cleanup } = await fixture();
+    const { authService, config, ownerUserId, cleanup } = await fixture();
     try {
-      const pairing = await authService.createCompanionPairing(ownerHeaders);
+      const pairing = await authService.createCompanionPairing(ownerUserId);
       const pairingUri = new URL(pairing.pairingUri);
       expect(pairingUri.protocol).toBe("fairth:");
       expect(pairingUri.hostname).toBe("pair");

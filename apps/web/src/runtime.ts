@@ -1,5 +1,6 @@
 import { createAuthService } from "./auth";
 import { loadConfig } from "./config";
+import { createUploadLinks } from "./mcp/upload-link";
 import { createCompanionPresence } from "./presence";
 import { createUploadStorage } from "./storage";
 
@@ -9,12 +10,14 @@ async function initializeRuntime() {
   await storage.initialize();
   const authService = await createAuthService(config);
   const companionPresence = createCompanionPresence(config.authDataRoot);
+  const uploadLinks = createUploadLinks(authService.derivedKey("mcp-upload-link/v1"));
 
   return {
     authService,
     config,
     companionPresence,
     storage,
+    uploadLinks,
   };
 }
 

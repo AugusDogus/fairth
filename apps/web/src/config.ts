@@ -10,6 +10,8 @@ export type Config = Readonly<{
   androidViewerUrl: string;
   maxUploadBytes: number;
   chunkBytes: number;
+  /** The MCP endpoint, which access tokens are bound to, or undefined when MCP is off. */
+  mcpResource: string | undefined;
 }>;
 
 function positiveInteger(name: string, fallback: number): number {
@@ -31,6 +33,29 @@ function httpUrl(name: string, fallback: string): string {
   return parsed.toString().replace(/\/$/, "");
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+}
+
+/**
+ * MCP clients authorize over OAuth, which needs HTTPS outside loopback. MCP is on by default when the
+ * public origin allows it, off with FAIRTH_MCP_ENABLED=false, and a startup error when explicitly
+ * enabled on an origin that cannot serve it.
+ */
+export function mcpResourceFor(publicOrigin: string, setting: string | undefined): string | undefined {
+  const value = setting?.trim() ?? "";
+  if (value !== "" && value !== "true" && value !== "false") {
+    throw new Error(`FAIRTH_MCP_ENABLED must be true or false; received ${setting}.`);
+  }
+  if (value === "false") return undefined;
+  const origin = new URL(publicOrigin);
+  if (origin.protocol === "https:" || isLoopbackHost(origin.hostname)) return `${origin.origin}/api/mcp`;
+  if (value === "true") {
+    throw new Error(`FAIRTH_MCP_ENABLED=true requires an HTTPS PUBLIC_BASE_URL, such as a Tailscale Serve address; received ${publicOrigin}.`);
+  }
+  return undefined;
+}
+
 export function loadConfig(): Config {
   const port = positiveInteger("PORT", 3000);
   const publicBaseUrl = process.env.PUBLIC_BASE_URL ?? `http://localhost:${port}`;
@@ -49,5 +74,6 @@ export function loadConfig(): Config {
     androidViewerUrl: httpUrl("ANDROID_VIEWER_URL", "http://localhost:6080/vnc.html?autoconnect=1&resize=scale"),
     maxUploadBytes: positiveInteger("MAX_UPLOAD_BYTES", 50 * 1024 * 1024 * 1024),
     chunkBytes: positiveInteger("UPLOAD_CHUNK_BYTES", 8 * 1024 * 1024),
+    mcpResource: mcpResourceFor(parsedPublicUrl.origin, process.env.FAIRTH_MCP_ENABLED),
   };
 }

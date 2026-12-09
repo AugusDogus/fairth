@@ -17,7 +17,7 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
   try {
-    const pairing = await authService.createCompanionPairing(request.headers);
+    const pairing = await authService.createCompanionPairing(session.user.id);
     return Response.json(pairing, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     const detail = error instanceof Error ? error.message : "unknown pairing error";

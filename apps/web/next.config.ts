@@ -15,6 +15,14 @@ const onboardingHeaders = ownerHeaders.map((header) => header.key === "content-s
   ? { ...header, value: `${header.value}; frame-src 'self' http: https:` }
   : header);
 
+// Approving an AI client posts the form, then redirects to the client's own callback (a localhost
+// port, its HTTPS origin, or an app scheme). Browsers apply form-action to that redirect, so the
+// consent page cannot restrict it, nor can sign-in, which goes straight to the callback when the
+// owner approved the client before.
+const oauthFormHeaders = ownerHeaders.map((header) => header.key === "content-security-policy"
+  ? { ...header, value: header.value.replace(" form-action 'self';", "") }
+  : header);
+
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: workspaceRoot,
@@ -23,11 +31,13 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: "/setup", headers: ownerHeaders },
-      { source: "/login", headers: ownerHeaders },
+      { source: "/login", headers: oauthFormHeaders },
       { source: "/onboarding", headers: onboardingHeaders },
       { source: "/devices", headers: ownerHeaders },
       { source: "/device-approved", headers: ownerHeaders },
       { source: "/device", headers: ownerHeaders },
+      { source: "/consent", headers: oauthFormHeaders },
+      { source: "/ai-clients", headers: ownerHeaders },
     ];
   },
 };
