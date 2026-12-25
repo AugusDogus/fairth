@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
+  Alert,
   BackHandler,
   Linking,
   PermissionsAndroid,
@@ -49,20 +50,33 @@ import { defaultSettings } from "./src/types";
 import { retryAndReload, type UploadHistoryPage } from "./src/upload-history";
 import { UploadHistoryScreen } from "./src/upload-history-screen";
 
-type AppScreen =
-  | Readonly<{ kind: "loading" }>
+type HomeAppScreen = Readonly<{
+  kind: "home";
+  busy: boolean;
+  connection: ConnectionState;
+  counts: UploadCounts;
+  notice: string | null;
+}>;
+
+/** Screens that can start pairing, and that cancelling returns to. */
+type PairingOrigin =
   | Readonly<{ kind: "connect"; busy: boolean; error: string | null }>
-  | Readonly<{ kind: "scanner"; busy: boolean; error: string | null }>
-  | Readonly<{ kind: "pairing"; challenge: EnrollmentChallenge; error: string | null }>
   | Readonly<{ kind: "permission"; busy: boolean; error: string | null }>
   | Readonly<{ kind: "preferences"; busy: boolean; error: string | null }>
-  | Readonly<{
-      kind: "home";
-      busy: boolean;
-      connection: ConnectionState;
-      counts: UploadCounts;
-      notice: string | null;
-    }>;
+  | HomeAppScreen;
+
+type PairingLink = Readonly<{ source: "launch" | "event"; url: string }>;
+
+type AppScreen =
+  | Readonly<{ kind: "loading" }>
+  | Readonly<{ kind: "scanner"; busy: boolean; error: string | null }>
+  | Readonly<{ kind: "pairing"; challenge: EnrollmentChallenge; error: string | null }>
+  | PairingOrigin;
+
+const connectScreen = { kind: "connect", busy: false, error: null } as const;
+
+// Android returns the same launch link again whenever CompanionApp remounts.
+let handledPairingUrl: string | null = null;
 
 type HistoryRetryState =
   | Readonly<{ kind: "idle" }>
@@ -118,13 +132,27 @@ async function beginAvailableEnrollment(settings: SyncSettings): Promise<Enrollm
 
 async function counts(settings: SyncSettings): Promise<UploadCounts> {
   const [status, token] = await Promise.all([uploadStatus(), getToken()]);
-  const appliance = token === undefined ? undefined : await loadApplianceProgress(settings, token);
+  const appliance = token === undefined
+    ? { kind: "unauthorized" } as const
+    : await loadApplianceProgress(settings, token);
   return {
     eligible: status.eligible,
     pending: status.pending,
     retry: status.retry,
     uploaded: status.uploaded,
-    ...(appliance === undefined ? {} : { appliance }),
+    appliance,
+  };
+}
+
+// Home appears with phone-local counts; its polling fills in the network state.
+async function initialHome(): Promise<HomeAppScreen> {
+  const { eligible, pending, retry, uploaded } = await uploadStatus();
+  return {
+    kind: "home",
+    busy: false,
+    connection: "checking",
+    counts: { eligible, pending, retry, uploaded, appliance: { kind: "checking" } },
+    notice: null,
   };
 }
 
@@ -143,6 +171,20 @@ async function connectionState(): Promise<ConnectionState> {
   }
 }
 
+function idlePairingOrigin(screen: AppScreen): PairingOrigin | null {
+  switch (screen.kind) {
+    case "connect":
+    case "permission":
+    case "preferences":
+    case "home":
+      return screen.busy ? null : screen;
+    case "loading":
+    case "scanner":
+    case "pairing":
+      return null;
+  }
+}
+
 function AppFrame({ children, dark = false }: Readonly<{ children: ReactNode; dark?: boolean }>) {
   const backgroundColor = dark ? "#0B1220" : "#F4F6FA";
   return (
@@ -154,21 +196,22 @@ function AppFrame({ children, dark = false }: Readonly<{ children: ReactNode; da
 }
 
 function CompanionApp() {
-  const [pendingPairingUri, setPendingPairingUri] = useState<string | null>(null);
+  const [pendingPairingLink, setPendingPairingLink] = useState<PairingLink | null>(null);
   const [settings, setSettings] = useState<SyncSettings>(defaultSettings);
   const [screen, setScreen] = useState<AppScreen>({ kind: "loading" });
   const [historyView, setHistoryView] = useState<HistoryView>({ kind: "closed" });
   const historyPageLoading = useRef(false);
   const pairingAttempt = useRef(0);
+  const pairingOrigin = useRef<PairingOrigin>(connectScreen);
   const showingHistory = historyView.kind !== "closed";
+  const pairingLinkOrigin = idlePairingOrigin(screen);
 
   useEffect(() => {
     let active = true;
-    const receivePairingUri = (url: string | null): void => {
-      if (active && url !== null) setPendingPairingUri(url);
-    };
-    void Linking.getInitialURL().then(receivePairingUri);
-    const subscription = Linking.addEventListener("url", ({ url }) => receivePairingUri(url));
+    void Linking.getInitialURL().then((url) => {
+      if (active && url !== null && url !== handledPairingUrl) setPendingPairingLink({ source: "launch", url });
+    });
+    const subscription = Linking.addEventListener("url", ({ url }) => setPendingPairingLink({ source: "event", url }));
     return () => {
       active = false;
       subscription.remove();
@@ -176,10 +219,20 @@ function CompanionApp() {
   }, []);
 
   useEffect(() => {
-    if (pendingPairingUri === null || screen.kind !== "connect") return;
-    setPendingPairingUri(null);
-    void scanPairing(pendingPairingUri);
-  }, [pendingPairingUri, screen.kind]);
+    if (pendingPairingLink === null || pairingLinkOrigin === null) return;
+    setPendingPairingLink(null);
+    handledPairingUrl = pendingPairingLink.url;
+    void openPairingLink(pendingPairingLink, pairingLinkOrigin);
+  }, [pendingPairingLink, pairingLinkOrigin === null]);
+
+  useEffect(() => {
+    if (screen.kind !== "scanner" && screen.kind !== "pairing") return undefined;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      cancelPairing();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [screen.kind]);
 
   useEffect(() => {
     let mounted = true;
@@ -206,22 +259,10 @@ function CompanionApp() {
           return;
         }
         await syncCycle(savedSettings);
-        const [savedCounts, connected, notificationsEnabled] = await Promise.all([
-          counts(savedSettings),
-          connectionState(),
-          notificationPermission(),
-        ]);
-        if (mounted) {
-          setScreen({
-            kind: "home",
-            busy: false,
-            connection: connected,
-            counts: savedCounts,
-            notice: notificationsEnabled
-              ? null
-              : "Background backup can run, but Android is hiding its upload notification. Enable Fairth notifications in Android settings to see it.",
-          });
-        }
+        const home = await initialHome();
+        if (!mounted) return;
+        setScreen(home);
+        void showNotificationNotice();
       } catch (error) {
         if (mounted) {
           setScreen({
@@ -303,10 +344,84 @@ function CompanionApp() {
     return () => subscription.remove();
   }, [screen.kind, settings]);
 
+  async function showNotificationNotice(): Promise<void> {
+    let notice: string;
+    try {
+      if (await notificationPermission()) return;
+      notice = "Background backup can run, but Android is hiding its upload notification. Enable Fairth notifications in Android settings to see it.";
+    } catch (error) {
+      notice = message(error, "Fairth could not check whether Android shows its upload notification. Backup is still on.");
+    }
+    setScreen((current) => current.kind === "home" && current.notice === null ? { ...current, notice } : current);
+  }
+
+  async function openPairingLink(link: PairingLink, origin: PairingOrigin): Promise<void> {
+    // Any website or app can open a pairing link, so a paired phone must confirm it.
+    // If the session cannot be read, assume the phone is paired.
+    const paired = await getToken().then((token) => token !== undefined, () => true);
+    if (!paired) {
+      openScanner(origin);
+      await scanPairing(link.url);
+      return;
+    }
+    const parsed = parsePairingScan(link.url);
+    if (!parsed.ok) {
+      // Android can replay an old launch link when it restores the app.
+      if (link.source === "event") Alert.alert("Could not use that pairing link", parsed.message);
+      return;
+    }
+    Alert.alert(
+      "Pair this phone again?",
+      `This phone is already paired. If you continue, it will send its photos and videos to ${parsed.redemption.baseUrl}. Only continue if you created this pairing code.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Pair",
+          onPress: () => {
+            openScanner(origin);
+            void scanPairing(link.url);
+          },
+        },
+      ],
+    );
+  }
+
+  function openScanner(origin: PairingOrigin): void {
+    pairingOrigin.current = origin;
+    setHistoryView({ kind: "closed" });
+    setScreen({ kind: "scanner", busy: false, error: null });
+  }
+
+  async function savePairing(token: string, baseUrl: string): Promise<void> {
+    await saveToken(token);
+    const nextSettings = { ...settings, primaryEndpoint: baseUrl };
+    await saveSettings(nextSettings);
+    setSettings(nextSettings);
+    setPendingPairingLink(null);
+    if (pairingOrigin.current.kind !== "home") {
+      setScreen({ kind: "permission", busy: false, error: null });
+      return;
+    }
+    let notice: string | null = null;
+    try {
+      await syncCycle(nextSettings);
+    } catch (error) {
+      notice = message(error, "This phone is paired, but Android could not restart the backup. Close and reopen Fairth to try again.");
+    }
+    setScreen({
+      ...pairingOrigin.current,
+      connection: "checking",
+      counts: { ...pairingOrigin.current.counts, appliance: { kind: "checking" } },
+      notice,
+    });
+  }
+
   async function finishEnrollment(challenge: EnrollmentChallenge, attempt: number): Promise<void> {
     let result: EnrollmentResult;
     try {
-      result = await completeEnrollment(challenge, settings.deviceId);
+      result = await completeEnrollment(challenge, settings.deviceId, {
+        isActive: () => pairingAttempt.current === attempt,
+      });
     } catch (error) {
       if (pairingAttempt.current === attempt) {
         setScreen({
@@ -323,11 +438,7 @@ function CompanionApp() {
       return;
     }
     try {
-      await saveToken(result.token);
-      const nextSettings = { ...settings, primaryEndpoint: challenge.baseUrl };
-      await saveSettings(nextSettings);
-      setSettings(nextSettings);
-      setScreen({ kind: "permission", busy: false, error: null });
+      await savePairing(result.token, challenge.baseUrl);
     } catch (error) {
       setScreen({
         kind: "pairing",
@@ -339,10 +450,11 @@ function CompanionApp() {
 
   async function startPairing(): Promise<void> {
     pairingAttempt.current += 1;
+    const attempt = pairingAttempt.current;
+    pairingOrigin.current = connectScreen;
     setScreen({ kind: "connect", busy: true, error: null });
     try {
       const challenge = await beginAvailableEnrollment(settings);
-      const attempt = pairingAttempt.current;
       setScreen({ kind: "pairing", challenge, error: null });
       void finishEnrollment(challenge, attempt);
     } catch (error) {
@@ -361,7 +473,9 @@ function CompanionApp() {
     setScreen({ kind: "scanner", busy: true, error: null });
     let result: EnrollmentResult;
     try {
-      result = await completeEnrollment(parsed.redemption, settings.deviceId);
+      result = await completeEnrollment(parsed.redemption, settings.deviceId, {
+        isActive: () => pairingAttempt.current === attempt,
+      });
     } catch (error) {
       if (pairingAttempt.current === attempt) {
         setScreen({
@@ -378,11 +492,7 @@ function CompanionApp() {
       return;
     }
     try {
-      await saveToken(result.token);
-      const nextSettings = { ...settings, primaryEndpoint: parsed.redemption.baseUrl };
-      await saveSettings(nextSettings);
-      setSettings(nextSettings);
-      setScreen({ kind: "permission", busy: false, error: null });
+      await savePairing(result.token, parsed.redemption.baseUrl);
     } catch (error) {
       setScreen({
         kind: "scanner",
@@ -392,9 +502,9 @@ function CompanionApp() {
     }
   }
 
-  function cancelScanner(): void {
+  function cancelPairing(): void {
     pairingAttempt.current += 1;
-    setScreen({ kind: "connect", busy: false, error: null });
+    setScreen(pairingOrigin.current);
   }
 
   async function openApproval(): Promise<void> {
@@ -441,20 +551,12 @@ function CompanionApp() {
       windowStart: 0,
     };
     try {
-      const notificationsEnabled = await notificationPermission();
       await saveSettings(nextSettings);
       await syncCycle(nextSettings);
-      const [nextCounts, connection] = await Promise.all([counts(nextSettings), connectionState()]);
+      const home = await initialHome();
       setSettings(nextSettings);
-      setScreen({
-        kind: "home",
-        busy: false,
-        connection,
-        counts: nextCounts,
-        notice: notificationsEnabled
-          ? null
-          : "Upload notifications are off. Turn on Fairth notifications in Android settings.",
-      });
+      setScreen(home);
+      void showNotificationNotice();
     } catch (error) {
       setScreen({
         kind: "preferences",
@@ -472,10 +574,12 @@ function CompanionApp() {
     try {
       await saveSettings(nextSettings);
       await configureBackgroundSync(nextSettings);
-      setScreen({ ...screen, notice: null });
+      setScreen((current) => current.kind === "home" ? { ...current, notice: null } : current);
     } catch (error) {
       setSettings(previousSettings);
-      setScreen({ ...screen, notice: message(error, "Fairth could not save that setting. Try again.") });
+      setScreen((current) => current.kind === "home"
+        ? { ...current, notice: message(error, "Fairth could not save that setting. Try again.") }
+        : current);
     }
   }
 
@@ -555,7 +659,7 @@ function CompanionApp() {
           busy={screen.busy}
           error={screen.error}
           onManualPairing={() => void startPairing()}
-          onScan={() => setScreen({ kind: "scanner", busy: false, error: null })}
+          onScan={() => openScanner(connectScreen)}
         />
       </AppFrame>
     );
@@ -566,7 +670,7 @@ function CompanionApp() {
         <ScannerScreen
           busy={screen.busy}
           error={screen.error}
-          onCancel={cancelScanner}
+          onCancel={cancelPairing}
           onScan={(value) => void scanPairing(value)}
         />
       </AppFrame>
@@ -578,6 +682,7 @@ function CompanionApp() {
         <PairingScreen
           code={screen.challenge.userCode}
           error={screen.error}
+          onCancel={cancelPairing}
           onOpenApproval={() => void openApproval()}
           onRetry={() => void startPairing()}
         />
@@ -633,6 +738,7 @@ function CompanionApp() {
         notice={screen.notice}
         onChangeMobileData={(enabled) => void changeHomeMobileData(enabled)}
         onOpenHistory={() => setHistoryView({ kind: "loading" })}
+        onPairAgain={() => openScanner(screen)}
         useMobileData={!settings.wifiOnly}
       />
     </AppFrame>
