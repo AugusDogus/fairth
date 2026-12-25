@@ -5,6 +5,7 @@ import {
   Linking,
   PermissionsAndroid,
   Platform,
+  Pressable,
   StatusBar,
   StyleSheet,
   Text,
@@ -704,12 +705,31 @@ function ShareReceiver({ files, reset, shareError }: ShareReceiverProps) {
       <View style={styles.shareReceiver}>
         {state.kind === "working" ? <ActivityIndicator color="#3157E8" size="large" /> : null}
         <Text style={styles.shareMessage}>{state.message}</Text>
+        {state.kind === "error" ? (
+          <Pressable accessibilityRole="button" onPress={reset} style={styles.shareButton}>
+            <Text style={styles.shareButtonText}>Open Fairth</Text>
+          </Pressable>
+        ) : null}
       </View>
     </AppFrame>
   );
 }
 
 const styles = StyleSheet.create({
+  shareButton: {
+    alignItems: "center",
+    alignSelf: "stretch",
+    backgroundColor: "#3157E8",
+    borderRadius: 16,
+    height: 56,
+    justifyContent: "center",
+    marginTop: 28,
+  },
+  shareButtonText: {
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "800",
+  },
   shareMessage: {
     color: "#64748B",
     fontSize: 16,
