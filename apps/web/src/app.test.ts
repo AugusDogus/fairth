@@ -298,4 +298,41 @@ describe("web boundaries", () => {
       await cleanup();
     }
   });
+
+  test("refuses files the Android worker would never import", async () => {
+    const { incomingRoot, api, authorization, cleanup } = await fixture();
+    const direct = (filename: string, contentType: string) => api.direct(new Request("http://127.0.0.1:3000/upload", {
+      method: "POST",
+      headers: { ...authorization, "content-length": "5", "content-type": contentType, "x-file-name": filename },
+      body: "hello",
+    }));
+    const create = async (value: object) => {
+      const body = JSON.stringify({ size: 5, metadata: {}, ...value });
+      const response = await api.createSession(new Request("http://127.0.0.1:3000/v1/uploads", {
+        method: "POST",
+        headers: { ...authorization, "content-length": String(Buffer.byteLength(body)) },
+        body,
+      }));
+      return { status: response.status, body: await response.json() };
+    };
+    try {
+      const refused = await direct("photo.avif", "image/avif");
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ message: expect.stringContaining("imports only these file types") });
+      expect(await readdir(join(incomingRoot, "ready"))).toEqual([]);
+      expect(await (await direct("shared-photo", "image/jpeg")).json()).toMatchObject({ filename: expect.stringMatching(/-shared-photo\.jpg$/) });
+      expect((await direct("curl.jpg", "application/x-www-form-urlencoded")).status).toBe(201);
+
+      expect((await create({ filename: "photo.avif", mimeType: "image/avif" })).status).toBe(400);
+      expect(await readdir(join(incomingRoot, ".uploads"))).toEqual([]);
+      const created = await create({ filename: "shared-photo", mimeType: "image/jpeg" });
+      expect(created.status).toBe(201);
+      const session = await api.getSession(new Request("http://127.0.0.1:3000/", { headers: authorization }), created.body.uploadId);
+      expect(await session.json()).toMatchObject({ filename: "shared-photo.jpg" });
+      // Installed companions send no mimeType and retry a 400 forever, holding up other uploads.
+      expect((await create({ filename: "shared-photo" })).status).toBe(201);
+    } finally {
+      await cleanup();
+    }
+  });
 });

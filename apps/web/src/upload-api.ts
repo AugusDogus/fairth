@@ -3,7 +3,8 @@ import type { AndroidPipelineProgress } from "@fairth/android-rpc";
 import type { AuthService } from "./auth";
 import { createAndroidWorkerClient } from "./android-worker-client";
 import type { Config } from "./config";
-import { parseSessionRequest, safeFilename, type UploadMetadata } from "./domain";
+import { parseSessionRequest, type UploadMetadata } from "./domain";
+import { mediaFilename } from "./mcp/media";
 import { createCompanionPresence, type CompanionPresence } from "./presence";
 import { StorageError, type UploadStorage } from "./storage";
 
@@ -68,6 +69,12 @@ function metadataFromHeaders(request: Request): UploadMetadata {
     ...(album === undefined ? {} : { album }),
     ...(capturedAt === undefined ? {} : { capturedAt }),
   };
+}
+
+/** Ignores types that say nothing about the media, such as the form type curl sends with --data-binary. */
+function mediaType(value: unknown): string | undefined {
+  const type = typeof value === "string" ? value.split(";", 1)[0]?.trim().toLowerCase() : undefined;
+  return type !== undefined && /^(?:image|video)\//.test(type) ? type : undefined;
 }
 
 async function* bodyChunks(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
@@ -140,13 +147,20 @@ export function createUploadApi(
     direct: (request: Request) => run(request, async () => {
       const filename = optionalHeader(request, "x-file-name", 255);
       if (filename === undefined) throw new StorageError("invalid", "x-file-name is required and must not exceed 255 characters.");
-      const result = await storage.acceptDirect(safeFilename(filename), metadataFromHeaders(request), uploadBody(request), contentLength(request));
+      const named = mediaFilename([filename], mediaType(request.headers.get("content-type")));
+      if (!named.ok) throw new StorageError("invalid", named.message);
+      const result = await storage.acceptDirect(named.filename, metadataFromHeaders(request), uploadBody(request), contentLength(request));
       return json({ status: "ready", ...result }, 201);
     }),
     createSession: (request: Request) => run(request, async () => {
-      const parsed = parseSessionRequest(await readJson(request), config.maxUploadBytes);
+      const body = await readJson(request);
+      const parsed = parseSessionRequest(body, config.maxUploadBytes);
       if (!parsed.ok) throw new StorageError("invalid", parsed.message);
-      const session = await storage.createSession(parsed.value);
+      const mimeType = typeof body === "object" && body !== null && "mimeType" in body ? body.mimeType : undefined;
+      const named = mediaFilename([parsed.value.filename], mediaType(mimeType));
+      // Companions that predate mimeType retry a refusal forever, which holds up their other uploads.
+      if (!named.ok && mimeType !== undefined) throw new StorageError("invalid", named.message);
+      const session = await storage.createSession(named.ok ? { ...parsed.value, filename: named.filename } : parsed.value);
       return json({ uploadId: session.id, chunkSize: config.chunkBytes, receivedChunks: [] }, 201);
     }),
     getSession: (request: Request, id: string) => run(request, async () => {

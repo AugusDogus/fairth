@@ -5,6 +5,13 @@ describe("safeFilename", () => {
   test("removes traversal and shell characters", () => {
     expect(safeFilename("../../my photo;$(oops).jpg")).toBe("my_photo_oops_.jpg");
   });
+
+  test("shortens the stem and keeps the extension", () => {
+    const shortened = safeFilename(`${"a".repeat(250)}.jpg`);
+    expect(shortened).toBe(`${"a".repeat(176)}.jpg`);
+    expect(safeFilename(shortened)).toBe(shortened);
+    expect(safeFilename(`a.${"b".repeat(250)}`)).toHaveLength(180);
+  });
 });
 
 describe("parseSessionRequest", () => {
