@@ -5,7 +5,7 @@ import type { ReturnTypeAdb } from "./types.js";
 import type { Config } from "./config.js";
 import type { ImportDatabase } from "./database.js";
 import { readImportMetadata } from "./manifest.js";
-import { createStableScanner, type Candidate } from "./scanner.js";
+import { createStableScanner, isUnchanged, type Candidate } from "./scanner.js";
 
 export type ImporterState = {
   running: boolean;
@@ -44,6 +44,16 @@ const ANDROID_UNAVAILABLE = "Android is not reachable or has not finished bootin
 
 export function createImporter(config: Config, database: ImportDatabase, adb: Pick<ReturnTypeAdb, "health" | "importMedia">, state: ImporterState) {
   const scanner = createStableScanner(config);
+  // Paths whose last attempt ended with Android offline, least recently tried first.
+  const deferred = new Set<string>();
+
+  /** Puts deferred files last and rotates them, so one that takes Android down cannot starve the rest. */
+  function inTurn(candidates: readonly Candidate[]): Candidate[] {
+    const present = new Set(candidates.map((candidate) => candidate.path));
+    for (const path of deferred) if (!present.has(path)) deferred.delete(path);
+    const order = [...deferred];
+    return [...candidates].sort((left, right) => order.indexOf(left.path) - order.indexOf(right.path));
+  }
 
   async function androidReady(): Promise<boolean> {
     const health = await adb.health();
@@ -58,6 +68,8 @@ export function createImporter(config: Config, database: ImportDatabase, adb: Pi
   /** `ready` checks Android at most once per cycle; `lost` stops further imports in this cycle. */
   async function processCandidate(candidate: Candidate, android: Readonly<{ ready: () => Promise<boolean>; lost: () => void }>): Promise<void> {
     const hash = await scanner.digest(candidate);
+    // The next scan sees the change and restarts the stability wait.
+    if (hash === undefined) return;
     const existing = database.find(hash);
     if (existing?.status === "imported") {
       await archive(config, candidate.path);
@@ -88,9 +100,13 @@ export function createImporter(config: Config, database: ImportDatabase, adb: Pi
     const attempt = (database.find(hash)?.attempts ?? 1);
     const result = await adb.importMedia(candidate.path, filename, metadata.value.capturedAtMs, hash);
     if (result.ok) {
+      deferred.delete(candidate.path);
       database.success(hash);
-      await archive(config, candidate.path);
-      scanner.forget(candidate.path);
+      // Media that replaced the file during the import stays queued under its own digest.
+      if (await isUnchanged(candidate)) {
+        await archive(config, candidate.path);
+        scanner.forget(candidate.path);
+      }
       state.lastSuccessAt = new Date().toISOString();
       delete state.lastError;
       console.log(JSON.stringify({ level: "info", event: "imported", path: candidate.path, filename, hash }));
@@ -98,11 +114,13 @@ export function createImporter(config: Config, database: ImportDatabase, adb: Pi
     }
     const details = [result.message, result.stderr, result.stdout].filter((value) => value.length > 0).join(" ").slice(0, 2000);
     state.lastError = details;
+    deferred.delete(candidate.path);
     if (await androidReady()) {
       database.failure(hash, details, nextAttemptAt(attempt));
       console.error(JSON.stringify({ level: "error", event: "import_failed", path: candidate.path, hash, attempt, message: details }));
     } else {
       android.lost();
+      deferred.add(candidate.path);
       database.defer(hash, details, Date.now() + retryDelay(attempt));
       console.error(JSON.stringify({ level: "error", event: "import_deferred", path: candidate.path, hash, message: details }));
     }
@@ -118,7 +136,7 @@ export function createImporter(config: Config, database: ImportDatabase, adb: Pi
       lost: () => { ready = Promise.resolve(false); },
     };
     try {
-      for (const candidate of await scanner.scan()) {
+      for (const candidate of inTurn(await scanner.scan())) {
         try {
           await processCandidate(candidate, android);
         } catch (error) {

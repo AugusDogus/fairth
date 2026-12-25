@@ -62,6 +62,49 @@ describe("stable scanner", () => {
     }
   });
 
+  test("does not reuse a digest for a file replaced after the scan", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fairth-scanner-"));
+    try {
+      await mkdir(join(root, "drop"));
+      const path = join(root, "drop", "photo.jpg");
+      await writeFile(path, "media");
+      const scanner = createStableScanner({ ...loadConfig(), incomingRoot: root, stableForMs: 10 });
+      await scanner.scan(100);
+      const [candidate] = await scanner.scan(120);
+      if (candidate === undefined) throw new Error("Expected a stable candidate");
+      expect(await scanner.digest(candidate)).toBe(await sha256(path));
+
+      await writeFile(path, "replacement media");
+      expect(await scanner.digest(candidate)).toBeUndefined();
+      expect(await scanner.scan(140)).toEqual([]);
+      const [replacement] = await scanner.scan(160);
+      if (replacement === undefined) throw new Error("Expected the replacement to become stable");
+      expect(await scanner.digest(replacement)).toBe(await sha256(path));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("discards a digest when the file is replaced while it is hashed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fairth-scanner-"));
+    try {
+      await mkdir(join(root, "drop"));
+      const path = join(root, "drop", "photo.jpg");
+      await writeFile(path, "media");
+      const scanner = createStableScanner({ ...loadConfig(), incomingRoot: root, stableForMs: 10 }, async (file) => {
+        const value = await sha256(file);
+        await writeFile(file, "replacement media");
+        return value;
+      });
+      await scanner.scan(100);
+      const [candidate] = await scanner.scan(120);
+      if (candidate === undefined) throw new Error("Expected a stable candidate");
+      expect(await scanner.digest(candidate)).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test.skipIf(process.getuid?.() === 0)("skips a path it cannot inspect", async () => {
     const root = await mkdtemp(join(tmpdir(), "fairth-scanner-"));
     const locked = join(root, "drop", "a-locked");

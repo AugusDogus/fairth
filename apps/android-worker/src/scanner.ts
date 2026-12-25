@@ -58,18 +58,25 @@ export function createStableScanner(config: Config, hashFile = sha256) {
     return candidates;
   }
 
-  /** Hashes a candidate once, then reuses the digest until a scan sees its size or modification time change. */
-  async function digest(candidate: Candidate): Promise<string> {
+  /** Hashes a candidate once, then reuses the digest. Returns undefined when the file changed since it was scanned. */
+  async function digest(candidate: Candidate): Promise<string | undefined> {
     const observation = observations.get(candidate.path);
     const current = observation?.size === candidate.size && observation.mtimeMs === candidate.mtimeMs ? observation : undefined;
-    if (current?.sha256 !== undefined) return current.sha256;
-    const value = await hashFile(candidate.path);
+    const value = current?.sha256 ?? await hashFile(candidate.path);
+    // Checked after hashing, which can itself take long enough for the file to be replaced.
+    if (!await isUnchanged(candidate)) return undefined;
     if (current !== undefined) observations.set(candidate.path, { ...current, sha256: value });
     return value;
   }
 
   function forget(path: string): void { observations.delete(path); }
   return { scan, digest, forget };
+}
+
+/** A cycle can outlast many imports, so a file may be replaced between its scan and its turn. */
+export async function isUnchanged(candidate: Candidate): Promise<boolean> {
+  const info = await stat(candidate.path);
+  return info.size === candidate.size && info.mtimeMs === candidate.mtimeMs;
 }
 
 export async function sha256(path: string): Promise<string> {

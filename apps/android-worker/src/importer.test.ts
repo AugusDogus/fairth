@@ -12,7 +12,7 @@ type Harness = Readonly<{
   state: ImporterState;
   /** Paths handed to Android, in order. */
   attempts: string[];
-  device: { online: boolean; accepts: boolean; onImport: () => void };
+  device: { online: boolean; accepts: boolean; onImport: (path: string) => void | Promise<void> };
   /** Runs one cycle two hours after the previous one, so every backoff has passed. */
   cycle: () => Promise<void>;
 }>;
@@ -24,12 +24,12 @@ async function withImporter(run: (harness: Harness) => Promise<void>) {
   const database = createImportDatabase(root);
   const state: ImporterState = { running: false };
   const attempts: string[] = [];
-  const device = { online: true, accepts: true, onImport: () => {} };
+  const device: Harness["device"] = { online: true, accepts: true, onImport: () => {} };
   const importer = createImporter({ ...loadConfig(), incomingRoot: join(root, "incoming"), stableForMs: 1, maxRetries: 2 }, database, {
     health: async () => ({ connected: device.online, booted: device.online, photosInstalled: false }),
     importMedia: async (path) => {
       attempts.push(path);
-      device.onImport();
+      await device.onImport(path);
       return device.accepts && device.online
         ? { ok: true, stdout: "", stderr: "" }
         : { ok: false, message: "adb failed", stdout: "", stderr: "" };
@@ -136,17 +136,55 @@ describe("media importer", () => {
     await writeFile(join(drop, "b.jpg"), "b");
     device.onImport = () => { device.online = false; };
     await cycle();
-    for (let index = 0; index < 3; index += 1) {
+    for (let index = 0; index < 6; index += 1) {
       device.online = true;
       await cycle();
     }
-    expect(attempts).toHaveLength(3);
-    expect(database.counts()).toMatchObject({ imported: 0, failed: 1 });
+    // Three attempts each, past the limit of two, taken in turns.
+    for (const name of ["a.jpg", "b.jpg"]) expect(attempts.filter((path) => path === join(drop, name))).toHaveLength(3);
+    expect(database.counts()).toMatchObject({ imported: 0, failed: 2 });
 
     device.online = true;
     device.onImport = () => {};
     await cycle();
     expect(database.counts()).toMatchObject({ imported: 2, failed: 0 });
+  }));
+
+  test("imports other files when some always take Android offline", () => withImporter(async ({ drop, database, device, cycle }) => {
+    const names = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"];
+    for (const name of names) await writeFile(join(drop, name), name);
+    // Whichever two files go first are the bad ones, so the result does not depend on directory order.
+    const bad = new Set<string>();
+    device.onImport = (path) => {
+      if (bad.size < 2) bad.add(path);
+      if (bad.has(path)) device.online = false;
+    };
+    for (let index = 0; index < 6; index += 1) {
+      device.online = true;
+      await cycle();
+    }
+    expect(database.counts()).toMatchObject({ imported: 2, failed: 2 });
+    expect((await readdir(drop)).map((name) => join(drop, name)).sort()).toEqual([...bad].sort());
+  }));
+
+  test("never archives media that replaced a file during the cycle", () => withImporter(async ({ drop, database, attempts, device, cycle }) => {
+    const paths = [join(drop, "a.jpg"), join(drop, "b.jpg")];
+    for (const path of paths) await writeFile(path, `old ${path}`);
+    // The first import replaces both the file being imported and the one still waiting.
+    device.onImport = async () => {
+      device.onImport = () => {};
+      for (const path of paths) await writeFile(path, `replacement ${path}`);
+    };
+    await cycle();
+    await cycle();
+    expect(attempts).toHaveLength(1);
+    expect((await readdir(drop)).sort()).toEqual(["a.jpg", "b.jpg"]);
+    for (const path of paths) expect(database.find(digest(`replacement ${path}`))).toBeUndefined();
+
+    await cycle();
+    await cycle();
+    expect(await readdir(drop)).toEqual([]);
+    for (const path of paths) expect(database.find(digest(`replacement ${path}`))?.status).toBe("imported");
   }));
 
   test("still archives duplicates during an outage", () => withImporter(async ({ drop, database, device, cycle }) => {
