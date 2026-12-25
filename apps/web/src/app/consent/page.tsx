@@ -39,7 +39,7 @@ export default async function ConsentPage({ searchParams }: ConsentPageProps) {
           <div className="min-w-0">
             <p className="truncate font-semibold">{request.client.name}</p>
             <p className="text-xs text-muted-foreground">
-              Returns to <span className="font-mono">{request.client.redirectHost}</span>
+              Returns to <span className="break-all font-mono">{request.client.returnAddress}</span>
               {request.client.uri === undefined ? null : <> · {request.client.uri}</>}
             </p>
           </div>

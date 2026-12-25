@@ -208,7 +208,7 @@ Set `EXPO_PUBLIC_FAIRTH_PRIMARY_ENDPOINT` in `apps/companion/.env` to the applia
 In the app:
 
 1. Open the signed-in Fairth onboarding page on a computer.
-2. Tap **Scan QR code** in the companion and scan the one-time pairing code.
+2. Tap **Scan QR code** in the companion and scan the one-time pairing code. To add a phone later, choose **Pair another phone** on the same page.
 3. Allow access to the photos and videos Fairth should back up.
 4. Keep the Wi-Fi-only default, or enable mobile-data backup.
 5. Start automatic backup. **Approve in browser instead** remains available when QR scanning is not practical.

@@ -21,11 +21,21 @@ export function signedOAuthQuery(params: PageSearchParams): string | undefined {
   return query.toString();
 }
 
+/**
+ * Where a client's redirect goes, for the owner to check. Only web addresses are identified by their
+ * host alone: `evil://claude.ai/cb` opens whichever app claimed `evil`, so other schemes are shown too.
+ */
+export function returnAddress(redirectUri: string): string {
+  const { host, pathname, protocol } = new URL(redirectUri);
+  if (protocol === "https:" || protocol === "http:") return host;
+  return host === "" ? `${protocol}${pathname}` : `${protocol}//${host}`;
+}
+
 export type ConsentRequest =
   | Readonly<{
     ok: true;
     oauthQuery: string;
-    client: Readonly<{ name: string; uri: string | undefined; redirectHost: string }>;
+    client: Readonly<{ name: string; uri: string | undefined; returnAddress: string }>;
     scopes: readonly Readonly<{ scope: string; description: string }>[];
   }>
   | Readonly<{ ok: false; message: string }>;
@@ -55,7 +65,7 @@ export async function consentRequest(authService: Pick<AuthService, "auth">, oau
       name: client.client_name?.trim() || "An unnamed client",
       uri: client.client_uri?.startsWith("https:") ? client.client_uri : undefined,
       // Registrant-chosen names can impersonate anyone, so the return address is always shown too.
-      redirectHost: new URL(redirectUri).host,
+      returnAddress: returnAddress(redirectUri),
     },
     scopes: (query.get("scope") ?? "").split(" ").filter(Boolean).map((scope) => ({ scope, description: describeScope(scope) })),
   };

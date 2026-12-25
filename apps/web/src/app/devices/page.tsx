@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { MonitorSmartphoneIcon, ShieldCheckIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
+import { LocalTime } from "@/components/local-time";
 import { OwnerError } from "@/components/owner-error";
 import { OwnerShell } from "@/components/owner-shell";
 
@@ -32,7 +33,7 @@ export default async function DevicesPage({ searchParams }: DevicesPageProps) {
                 <ItemContent>
                   <ItemTitle>{session.userAgent ?? "Unknown device"}</ItemTitle>
                   <ItemDescription>
-                    Created {new Date(session.createdAt).toLocaleString()}, expires {new Date(session.expiresAt).toLocaleString()}
+                    Created <LocalTime value={session.createdAt} />, expires <LocalTime value={session.expiresAt} />
                   </ItemDescription>
                 </ItemContent>
                 <ItemActions>

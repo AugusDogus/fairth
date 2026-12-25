@@ -135,7 +135,7 @@ async function fixture() {
     const consentQuery = signedOAuthQuery(pageParams(consentUrl));
     if (consentQuery === undefined) throw new Error("Consent page has no signed request.");
     const described = await consentRequest(authService, consentQuery, new Headers({ cookie }));
-    expect(described).toMatchObject({ ok: true, client: { name: clientName, redirectHost: "127.0.0.1:43123" } });
+    expect(described).toMatchObject({ ok: true, client: { name: clientName, returnAddress: "127.0.0.1:43123" } });
 
     // The consent action posts the decision; the provider answers with the client's callback.
     const decision = await authHandler("/oauth2/consent", {
