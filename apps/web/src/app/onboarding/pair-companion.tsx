@@ -1,13 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { QrCodeIcon, RefreshCwIcon } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { CircleCheckIcon, QrCodeIcon, RefreshCwIcon } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { Button } from "@/components/ui/button";
+import { runWhenVisible } from "./run-when-visible";
 
 type PairingState =
   | Readonly<{ kind: "loading" }>
   | Readonly<{ kind: "ready"; expiresAt: number; pairingUri: string }>
+  | Readonly<{ kind: "paired" }>
   | Readonly<{ kind: "error"; message: string }>;
 
 function pairingResponse(value: unknown): PairingState {
@@ -24,7 +27,24 @@ function pairingResponse(value: unknown): PairingState {
   return { kind: "error", message };
 }
 
-export function PairCompanion() {
+async function hasNewPhone(known: readonly string[]): Promise<boolean> {
+  try {
+    const response = await fetch("/onboarding/pairing-status");
+    if (!response.ok) return false;
+    const body: unknown = await response.json();
+    if (typeof body !== "object" || body === null || !("pairedPhones" in body) || !Array.isArray(body.pairedPhones)) return false;
+    return body.pairedPhones.some((id: unknown) => typeof id === "string" && !known.includes(id));
+  } catch {
+    // The code still works while Fairth is briefly unreachable, so keep showing it and check again.
+    return false;
+  }
+}
+
+/** Shows a new pairing code, and refreshes the page once a phone not yet in `pairedPhones` checks in. */
+export function PairCompanion({ pairedPhones }: Readonly<{ pairedPhones: readonly string[] }>) {
+  const router = useRouter();
+  // Other refreshes can add the new phone to the prop before this notices it, so compare with the first value.
+  const [knownPhones] = useState(pairedPhones);
   const [state, setState] = useState<PairingState>({ kind: "loading" });
 
   const createPairing = useCallback(async (): Promise<void> => {
@@ -50,6 +70,26 @@ export function PairCompanion() {
     return () => clearTimeout(timeout);
   }, [state]);
 
+  useEffect(() => {
+    if (state.kind !== "ready") return undefined;
+    let stopped = false;
+    let cancel = runWhenVisible(2_500, check);
+    async function check(): Promise<void> {
+      const paired = await hasNewPhone(knownPhones);
+      if (stopped) return;
+      if (paired) {
+        setState({ kind: "paired" });
+        router.refresh();
+      } else {
+        cancel = runWhenVisible(2_500, check);
+      }
+    }
+    return () => {
+      stopped = true;
+      cancel();
+    };
+  }, [knownPhones, router, state]);
+
   return (
     <div aria-labelledby="pair-phone-title">
       <div className="grid items-center gap-6 sm:grid-cols-[minmax(0,1fr)_15rem]">
@@ -68,6 +108,11 @@ export function PairCompanion() {
             <div className="flex flex-col items-center gap-3 text-slate-500" role="status">
               <RefreshCwIcon className="size-6 animate-spin" aria-hidden="true" />
               <span className="text-xs">Creating QR code</span>
+            </div>
+          ) : state.kind === "paired" ? (
+            <div className="flex flex-col items-center gap-3 text-slate-600" role="status">
+              <CircleCheckIcon className="size-8 text-primary" aria-hidden="true" />
+              <span className="text-xs">Phone paired</span>
             </div>
           ) : state.kind === "error" ? (
             <div className="flex max-w-48 flex-col items-center gap-4 text-center">

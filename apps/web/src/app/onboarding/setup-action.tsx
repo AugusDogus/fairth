@@ -2,8 +2,9 @@
 
 import type { AndroidAction } from "@fairth/android-rpc";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { runWhenVisible } from "./run-when-visible";
 
 type SetupActionProps = Readonly<{
   action: AndroidAction;
@@ -19,12 +20,13 @@ export function SetupAction({ action, autoConfigure }: SetupActionProps) {
   const form = useRef<HTMLFormElement>(null);
   const router = useRouter();
   const [submitted, setSubmitted] = useState(false);
+  const [refreshing, startRefresh] = useTransition();
 
+  // Each refresh runs a full Android status check, so the next one waits until the last has finished.
   useEffect(() => {
-    if (action === "configure_photos") return undefined;
-    const interval = setInterval(() => router.refresh(), 2_500);
-    return () => clearInterval(interval);
-  }, [action, router]);
+    if (action === "configure_photos" || refreshing) return undefined;
+    return runWhenVisible(2_500, () => startRefresh(() => router.refresh()));
+  }, [action, refreshing, router]);
 
   useEffect(() => {
     if (action !== "configure_photos" || !autoConfigure || submitted) return;
