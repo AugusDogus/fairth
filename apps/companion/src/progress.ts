@@ -11,6 +11,11 @@ export type ApplianceProgress = Readonly<{
   googlePhotos: GooglePhotosProgress;
 }>;
 
+export type ApplianceProgressResult =
+  | Readonly<{ kind: "ok"; progress: ApplianceProgress }>
+  | Readonly<{ kind: "unauthorized" }>
+  | Readonly<{ kind: "unavailable" }>;
+
 export type ImportSummary = Readonly<{
   duplicates: number;
   failed: number;
@@ -75,7 +80,8 @@ function endpoints(settings: SyncSettings): readonly string[] {
   return [...new Set([settings.lanEndpoint, settings.primaryEndpoint].map((value) => value.trim().replace(/\/$/, "")).filter(Boolean))];
 }
 
-export async function loadApplianceProgress(settings: SyncSettings, token: string): Promise<ApplianceProgress | undefined> {
+export async function loadApplianceProgress(settings: SyncSettings, token: string): Promise<ApplianceProgressResult> {
+  let unauthorized = false;
   for (const endpoint of endpoints(settings)) {
     try {
       const controller = new AbortController();
@@ -84,12 +90,13 @@ export async function loadApplianceProgress(settings: SyncSettings, token: strin
         headers: { accept: "application/json", authorization: `Bearer ${token}` },
         signal: controller.signal,
       }).finally(() => clearTimeout(timeout));
+      if (response.status === 401 || response.status === 403) unauthorized = true;
       if (!response.ok) continue;
       const parsed = parseApplianceProgress(await response.json());
-      if (parsed !== undefined) return parsed;
+      if (parsed !== undefined) return { kind: "ok", progress: parsed };
     } catch {
       // Try the next route to the same appliance.
     }
   }
-  return undefined;
+  return { kind: unauthorized ? "unauthorized" : "unavailable" };
 }

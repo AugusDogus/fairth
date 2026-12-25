@@ -213,6 +213,8 @@ In the app:
 4. Keep the Wi-Fi-only default, or enable mobile-data backup.
 5. Start automatic backup. **Approve in browser instead** remains available when QR scanning is not practical.
 
+If the phone's session is revoked or expires, the home screen shows **Pair again**. Scan a new pairing code there; the upload queue and settings are kept, except that pairing with a different address clears any saved LAN endpoint. Opening a pairing link on a phone that is already paired asks for confirmation first.
+
 To upload only a few photos, leave automatic sync off and share one or more images to **Fairth Companion** from Android's share sheet. Fairth copies the shared images into its durable queue, schedules an upload using the saved Wi-Fi and charging rules, and closes. This path does not need photo-library permission and does not scan or queue the rest of the camera roll.
 
 The companion requires a development or release Android build. It does not run in Expo Go because its uploader is a local native module. The LAN endpoint is probed first on every run. If unavailable, the uploader tries the remote endpoint.

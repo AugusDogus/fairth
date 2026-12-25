@@ -9,14 +9,14 @@ import {
   View,
 } from "react-native";
 import Svg, { Path } from "react-native-svg";
-import { summarizeImports, type ApplianceProgress } from "./progress";
+import { summarizeImports, type ApplianceProgressResult } from "./progress";
 
 export type UploadCounts = Readonly<{
   eligible: number;
   pending: number;
   retry: number;
   uploaded: number;
-  appliance?: ApplianceProgress;
+  appliance: ApplianceProgressResult | Readonly<{ kind: "checking" }>;
 }>;
 
 export type ConnectionState = "checking" | "connected" | "offline";
@@ -239,6 +239,7 @@ export function ConnectScreen({ busy, error, onManualPairing, onScan }: ConnectS
 export type PairingScreenProps = Readonly<{
   code: string;
   error: string | null;
+  onCancel: () => void;
   onOpenApproval: () => void;
   onRetry: () => void;
 }>;
@@ -249,7 +250,7 @@ function readableCode(value: string): string {
   return `${normalized.slice(0, midpoint)} ${normalized.slice(midpoint)}`.trim();
 }
 
-export function PairingScreen({ code, error, onOpenApproval, onRetry }: PairingScreenProps) {
+export function PairingScreen({ code, error, onCancel, onOpenApproval, onRetry }: PairingScreenProps) {
   return (
     <ScreenShell step={1}>
       <Text style={styles.title}>Approve the connection.</Text>
@@ -272,6 +273,7 @@ export function PairingScreen({ code, error, onOpenApproval, onRetry }: PairingS
       <View style={styles.bottomAction}>
         <PrimaryButton onPress={onOpenApproval}>Open approval page</PrimaryButton>
         {error === null ? null : <SecondaryButton onPress={onRetry}>Get a new code</SecondaryButton>}
+        <SecondaryButton onPress={onCancel}>Back</SecondaryButton>
         <Text style={styles.actionNote}>The code expires after 30 minutes.</Text>
       </View>
     </ScreenShell>
@@ -378,6 +380,7 @@ export type HomeScreenProps = Readonly<{
   notice: string | null;
   onChangeMobileData: (enabled: boolean) => void;
   onOpenHistory: () => void;
+  onPairAgain: () => void;
   useMobileData: boolean;
 }>;
 
@@ -502,8 +505,10 @@ export function HomeScreen({
   notice,
   onChangeMobileData,
   onOpenHistory,
+  onPairAgain,
   useMobileData,
 }: HomeScreenProps) {
+  const unpaired = counts.appliance.kind === "unauthorized";
   const waiting = counts.pending + counts.retry;
   const total = Math.max(counts.eligible, counts.uploaded + waiting);
   const uploaded = Math.min(counts.uploaded, total);
@@ -517,13 +522,21 @@ export function HomeScreen({
     ? "Camera backup is on"
     : remaining === 0
       ? `${uploaded.toLocaleString()} camera ${uploaded === 1 ? "item" : "items"} in Fairth`
+    : unpaired
+      ? "Paused until this phone is paired again"
     : connection === "connected"
       ? `${uploaded.toLocaleString()} of ${total.toLocaleString()} backed up`
       : connection === "checking"
         ? "Checking the connection"
         : "Waiting to reconnect";
-  const connectionLabel = connection === "connected" ? "Connected" : connection === "checking" ? "Checking" : "Offline";
-  const appliance = counts.appliance;
+  const badge = unpaired
+    ? { label: "Not paired", dot: styles.offlineDot, text: styles.offlineText }
+    : connection === "connected"
+      ? { label: "Connected", dot: styles.connectedDot, text: styles.connectedText }
+      : connection === "checking"
+        ? { label: "Checking", dot: styles.checkingDot, text: styles.checkingText }
+        : { label: "Offline", dot: styles.offlineDot, text: styles.offlineText };
+  const appliance = counts.appliance.kind === "ok" ? counts.appliance.progress : undefined;
   const imports = appliance === undefined ? undefined : summarizeImports(appliance.imports);
   const photos = appliance?.googlePhotos;
   const photosHasProgress = photos?.state === "uploading" && photos.completed !== undefined && photos.total !== undefined;
@@ -546,7 +559,9 @@ export function HomeScreen({
           : `${photos.remaining.toLocaleString()} ${photos.remaining === 1 ? "item" : "items"} left`
         : photos?.state === "idle"
           ? "Backup on"
-          : "Checking";
+          : unpaired
+            ? "Pair again to check"
+            : "Checking";
   const cameraSummary = total === 0
     ? "Watching DCIM/Camera"
     : remaining === 0
@@ -564,11 +579,9 @@ export function HomeScreen({
     <ScreenShell>
       <View style={styles.homeHeader}>
         <Brand />
-        <View style={[styles.connectionBadge, connection === "connected" ? styles.connectedBadge : styles.offlineBadge]}>
-          <View style={[styles.connectionDot, connection === "connected" ? styles.connectedDot : styles.offlineDot]} />
-          <Text style={[styles.connectionText, connection === "connected" ? styles.connectedText : styles.offlineText]}>
-            {connectionLabel}
-          </Text>
+        <View style={styles.connectionBadge}>
+          <View style={[styles.connectionDot, badge.dot]} />
+          <Text style={[styles.connectionText, badge.text]}>{badge.label}</Text>
         </View>
       </View>
 
@@ -584,6 +597,15 @@ export function HomeScreen({
           <ProgressTrack current={uploaded} label={`${uploaded} of ${total} camera items backed up`} total={total} />
         ) : null}
       </View>
+
+      {unpaired ? (
+        <View accessibilityLiveRegion="polite" style={styles.pairAgain}>
+          <Text style={styles.noticeText}>
+            Your appliance no longer accepts this phone's session, so new uploads are paused. Your queue is kept. Create a pairing code in Fairth, then scan it here.
+          </Text>
+          <PrimaryButton onPress={onPairAgain}>Pair again</PrimaryButton>
+        </View>
+      ) : null}
 
       {notice === null ? null : (
         <View accessibilityLiveRegion="polite" style={styles.noticeBox}>
@@ -674,7 +696,8 @@ const styles = StyleSheet.create({
   codeCard: { alignItems: "center", backgroundColor: color.surface, borderColor: color.borderSoft, borderRadius: 22, borderWidth: 1, marginTop: 30, paddingHorizontal: 20, paddingVertical: 28 },
   codeLabel: { color: color.muted, fontSize: 11, fontWeight: "800", letterSpacing: 1.4 },
   connectionBadge: { alignItems: "center", flexDirection: "row", gap: 7 },
-  connectedBadge: { backgroundColor: "transparent" },
+  checkingDot: { backgroundColor: color.muted },
+  checkingText: { color: color.muted },
   connectionDot: { borderRadius: 99, height: 7, width: 7 },
   connectedDot: { backgroundColor: color.success, borderRadius: 99, height: 7, width: 7 },
   connectionText: { fontSize: 12, fontWeight: "800" },
@@ -691,13 +714,13 @@ const styles = StyleSheet.create({
   markInverse: { backgroundColor: color.white },
   noticeBox: { backgroundColor: color.primarySoft, borderRadius: 14, marginTop: 14, paddingHorizontal: 15, paddingVertical: 13 },
   noticeText: { color: color.hero, fontSize: 14, fontWeight: "600", lineHeight: 20 },
-  offlineBadge: { backgroundColor: "transparent" },
   offlineDot: { backgroundColor: "#B54708" },
   offlineText: { color: "#934A0A" },
   overview: { borderBottomColor: color.borderSoft, borderBottomWidth: StyleSheet.hairlineWidth, gap: 22, marginTop: 34, paddingBottom: 32 },
   overviewBody: { color: color.body, fontSize: 15, lineHeight: 21, marginTop: 3 },
   overviewCopyRow: { alignItems: "center", flexDirection: "row", gap: 15 },
   overviewTitle: { color: color.ink, fontSize: 32, fontWeight: "800", letterSpacing: -0.8, lineHeight: 38 },
+  pairAgain: { backgroundColor: color.primarySoft, borderRadius: 14, gap: 14, marginTop: 14, paddingHorizontal: 15, paddingVertical: 13 },
   photoMountain: { backgroundColor: color.primary, bottom: -14, height: 52, left: 8, position: "absolute", transform: [{ rotate: "42deg" }], width: 52 },
   photoStack: { height: 132, marginTop: 18, width: 146 },
   photoSun: { backgroundColor: "#FDB022", borderRadius: 99, height: 20, position: "absolute", right: 18, top: 18, width: 20 },

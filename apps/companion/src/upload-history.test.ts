@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BackgroundUploadEntry } from "../modules/fairth-background-upload";
-import { groupUploadHistory, uploadEntryDetail, uploadFailureDetail } from "./upload-history";
+import { groupUploadHistory, retryAndReload, uploadEntryDetail, uploadFailureDetail } from "./upload-history";
 
 function entry(status: BackgroundUploadEntry["status"], overrides: Partial<BackgroundUploadEntry> = {}): BackgroundUploadEntry {
   return {
@@ -41,5 +41,33 @@ describe("upload history", () => {
   test("removes redundant upload failure prefixes", () => {
     expect(uploadFailureDetail("Upload failed: Connection reset")).toBe("Connection reset");
     expect(uploadFailureDetail(null)).toBe("The upload stopped before it finished.");
+  });
+});
+
+describe("retrying from upload history", () => {
+  const page = { entries: [entry("uploaded")], hasMore: false };
+
+  test("reloads the list after an accepted retry", async () => {
+    expect(await retryAndReload(async () => true, async () => page)).toEqual({ kind: "reloaded", page, error: null });
+  });
+
+  test("reloads the list when the upload is no longer waiting for a retry", async () => {
+    expect(await retryAndReload(async () => false, async () => page)).toEqual({
+      kind: "reloaded",
+      page,
+      error: "That upload is no longer waiting for a retry. The list has been refreshed.",
+    });
+  });
+
+  test("does not claim a refresh when reloading fails", async () => {
+    const reload = async () => { throw new Error("Database locked"); };
+    expect(await retryAndReload(async () => false, reload)).toEqual({
+      kind: "stale",
+      error: "That upload is no longer waiting for a retry, but Fairth could not refresh the list. Reopen Recent uploads to see its status.",
+    });
+    expect(await retryAndReload(async () => true, reload)).toEqual({
+      kind: "stale",
+      error: "The retry was scheduled, but Fairth could not refresh the list. Reopen Recent uploads to see its status.",
+    });
   });
 });

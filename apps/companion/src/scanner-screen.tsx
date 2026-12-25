@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 import {
   ActivityIndicator,
+  AppState,
   Pressable,
   StyleSheet,
   Text,
@@ -16,13 +17,23 @@ export type ScannerScreenProps = Readonly<{
 }>;
 
 export function ScannerScreen({ busy, error, onCancel, onScan }: ScannerScreenProps) {
-  const [permission, requestPermission] = useCameraPermissions();
+  const [permission, requestPermission, getPermission] = useCameraPermissions();
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [scanPaused, setScanPaused] = useState(false);
 
   useEffect(() => {
     if (busy) setScanPaused(true);
   }, [busy]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "active") return;
+      void getPermission().catch(() => {
+        setPermissionError("Android could not check camera access. Go back and open the scanner again.");
+      });
+    });
+    return () => subscription.remove();
+  }, [getPermission]);
 
   function handleScan(result: BarcodeScanningResult): void {
     if (scanPaused) return;
