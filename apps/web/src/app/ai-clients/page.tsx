@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { BotIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
+import { LocalTime } from "@/components/local-time";
 import { OwnerError } from "@/components/owner-error";
 import { OwnerShell } from "@/components/owner-shell";
 import { describeScope } from "@/mcp/scopes";
@@ -46,8 +47,8 @@ export default async function AiClientsPage({ searchParams }: AiClientsPageProps
               <ItemContent>
                 <ItemTitle>{client.name}</ItemTitle>
                 <ItemDescription>
-                  Connected {new Date(client.connectedAt).toLocaleString()}
-                  {client.lastUsedAt === undefined ? "" : `, last refreshed ${new Date(client.lastUsedAt).toLocaleString()}`}
+                  Connected <LocalTime value={client.connectedAt} />
+                  {client.lastUsedAt === undefined ? null : <>, last refreshed <LocalTime value={client.lastUsedAt} /></>}
                 </ItemDescription>
                 <ItemDescription>
                   {client.scopes.filter((scope) => scope.startsWith("fairth:")).map(describeScope).join(" · ") || "No Fairth access"}
