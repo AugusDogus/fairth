@@ -159,12 +159,12 @@ curl --fail \
 
 Large media uses this resumable protocol:
 
-1. `POST /v1/uploads` with `filename`, `size`, optional `sha256`, and metadata JSON.
+1. `POST /v1/uploads` with `filename`, `size`, optional `mimeType` and `sha256`, and metadata JSON. `mimeType` supplies a missing file extension; with it, a file type the Android worker cannot import returns 400.
 2. `GET /v1/uploads/:id` to discover chunks already stored.
 3. `PUT /v1/uploads/:id/chunks/:index` with one exact-size binary chunk.
-4. `POST /v1/uploads/:id/complete` to assemble, verify, and atomically publish it.
+4. `POST /v1/uploads/:id/complete` to assemble, verify, and atomically publish it. Repeating the request returns the same result.
 
-Incomplete sessions stay under `/incoming/.uploads` and can resume after service restarts. Completed files are atomically moved to `/incoming/ready` with a metadata sidecar.
+Incomplete sessions stay under `/incoming/.uploads` and can resume after service restarts. Sessions idle for 30 days are deleted. Completed files are atomically moved to `/incoming/ready` with a metadata sidecar.
 
 For direct NAS copies, set `INCOMING_PATH` to a writable Unraid share such as `/mnt/user/photos-incoming`, then write media to its `drop` directory. The Android worker waits until size and modification time remain unchanged for `ANDROID_WORKER_STABLE_FOR_MS`. Imported or duplicate source files move to the dated `/incoming/archive` tree rather than being deleted.
 
