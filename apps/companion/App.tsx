@@ -45,6 +45,7 @@ import {
 import { checkUploadConnection, configureBackgroundSync, retryUpload, syncCycle, uploadHistory, uploadStatus } from "./src/sync";
 import type { SyncSettings } from "./src/types";
 import { defaultSettings } from "./src/types";
+import { retryAndReload, type UploadHistoryPage } from "./src/upload-history";
 import { UploadHistoryScreen } from "./src/upload-history-screen";
 
 type AppScreen =
@@ -86,10 +87,7 @@ type HistoryView =
 
 const HISTORY_PAGE_SIZE = 50;
 
-async function loadHistoryPage(offset: number): Promise<Readonly<{
-  entries: readonly BackgroundUploadEntry[];
-  hasMore: boolean;
-}>> {
+async function loadHistoryPage(offset: number): Promise<UploadHistoryPage> {
   const page = await uploadHistory(HISTORY_PAGE_SIZE + 1, offset);
   return {
     entries: page.slice(0, HISTORY_PAGE_SIZE),
@@ -526,18 +524,21 @@ function CompanionApp() {
     if (historyView.kind !== "ready") return;
     setHistoryView({ ...historyView, retry: { kind: "running", id } });
     try {
-      const accepted = await retryUpload(id);
-      if (!accepted) throw new Error("That upload is no longer waiting for a retry. The list has been refreshed.");
-      const page = await loadHistoryPage(0);
-      setHistoryView((current) => current.kind === "closed"
-        ? current
-        : {
-            kind: "ready",
-            entries: page.entries,
-            hasMore: page.hasMore,
-            pagination: { kind: "idle" },
-            retry: { kind: "idle" },
-          });
+      const result = await retryAndReload(() => retryUpload(id), () => loadHistoryPage(0));
+      const retry: HistoryRetryState = result.error === null
+        ? { kind: "idle" }
+        : { kind: "failed", message: result.error };
+      setHistoryView((current) => {
+        if (current.kind !== "ready") return current;
+        if (result.kind === "stale") return { ...current, retry };
+        return {
+          kind: "ready",
+          entries: result.page.entries,
+          hasMore: result.page.hasMore,
+          pagination: { kind: "idle" },
+          retry,
+        };
+      });
     } catch (error) {
       setHistoryView((current) => current.kind === "ready"
         ? { ...current, retry: { kind: "failed", message: message(error, "Fairth could not retry that upload. Try again.") } }

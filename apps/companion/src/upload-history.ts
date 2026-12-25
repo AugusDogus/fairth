@@ -6,6 +6,36 @@ export type UploadHistoryGroups = Readonly<{
   completed: readonly BackgroundUploadEntry[];
 }>;
 
+export type UploadHistoryPage = Readonly<{
+  entries: readonly BackgroundUploadEntry[];
+  hasMore: boolean;
+}>;
+
+export type UploadRetryResult =
+  | Readonly<{ kind: "reloaded"; page: UploadHistoryPage; error: string | null }>
+  | Readonly<{ kind: "stale"; error: string }>;
+
+export async function retryAndReload(
+  retry: () => Promise<boolean>,
+  reload: () => Promise<UploadHistoryPage>,
+): Promise<UploadRetryResult> {
+  const accepted = await retry();
+  try {
+    const page = await reload();
+    return {
+      kind: "reloaded",
+      page,
+      error: accepted ? null : "That upload is no longer waiting for a retry. The list has been refreshed.",
+    };
+  } catch {
+    const outcome = accepted ? "The retry was scheduled" : "That upload is no longer waiting for a retry";
+    return {
+      kind: "stale",
+      error: `${outcome}, but Fairth could not refresh the list. Reopen Recent uploads to see its status.`,
+    };
+  }
+}
+
 export function groupUploadHistory(entries: readonly BackgroundUploadEntry[]): UploadHistoryGroups {
   return {
     failures: entries.filter((entry) => entry.status === "retry"),
