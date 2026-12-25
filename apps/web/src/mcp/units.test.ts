@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mcpResourceFor } from "../config";
-import { mediaFilename } from "./media";
+import { decodeInlineMedia, mediaFilename, urlFilename } from "./media";
 import { fetchPublicFile, isPublicAddress } from "./remote-fetch";
 import { createUploadLinks } from "./upload-link";
 
@@ -47,6 +47,38 @@ describe("media filenames", () => {
     expect(mediaFilename([undefined], "video/quicktime")).toEqual({ ok: true, filename: "upload.mov" });
     expect(mediaFilename(["page.jpg"], "text/html")).toMatchObject({ ok: false, message: expect.stringContaining("not a photo or video") });
     expect(mediaFilename(["archive.zip"])).toMatchObject({ ok: false, message: expect.stringContaining(".jpg") });
+  });
+
+  test("falls back to the filename when a server does not know the content type", () => {
+    for (const unknown of ["", "application/octet-stream", "binary/octet-stream"]) {
+      expect(mediaFilename(["IMG_1.jpg"], unknown)).toEqual({ ok: true, filename: "IMG_1.jpg" });
+      expect(mediaFilename(["download"], unknown)).toMatchObject({ ok: false, message: expect.stringContaining("imports only these file types") });
+    }
+  });
+
+  test("reads the last URL segment, keeping it raw when its percent escapes are malformed", () => {
+    expect(urlFilename(new URL("https://host/a/Beach%20Day.jpg?x=1"))).toBe("Beach Day.jpg");
+    expect(urlFilename(new URL("https://host/100%.jpg"))).toBe("100%.jpg");
+  });
+});
+
+describe("inline media", () => {
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02, 0xfb]);
+
+  test("decodes plain, wrapped, unpadded and URL-safe base64, and data URLs", () => {
+    const encoded = bytes.toString("base64");
+    for (const value of [encoded, `${encoded.slice(0, 4)}\r\n${encoded.slice(4)}\n`, encoded.replace(/=+$/, ""), bytes.toString("base64url")]) {
+      expect(decodeInlineMedia(value)).toEqual({ ok: true, bytes });
+    }
+    expect(decodeInlineMedia(`data:image/jpeg;base64,${encoded}`)).toEqual({ ok: true, bytes, contentType: "image/jpeg" });
+    expect(decodeInlineMedia(`DATA:Image/JPEG;name=a.jpg;BASE64,${encoded}`)).toEqual({ ok: true, bytes, contentType: "image/jpeg" });
+  });
+
+  test("refuses text that is not base64", () => {
+    for (const value of ["not base64!", "AAAAA", "AA=A", "data:image/svg+xml,<svg/>"]) {
+      expect(decodeInlineMedia(value)).toMatchObject({ ok: false, message: expect.stringContaining("not valid base64") });
+    }
+    expect(decodeInlineMedia("data:image/jpeg;base64,")).toMatchObject({ ok: false, message: expect.stringContaining("empty file") });
   });
 });
 
