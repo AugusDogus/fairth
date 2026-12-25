@@ -99,4 +99,31 @@ describe("Google Photos backup progress", () => {
       detail: "Google Photos backup is blocked because the Google account storage is full.",
     });
   });
+
+  test("reads typed progress from the Photos record and ignores other apps", () => {
+    const otherApp = `    NotificationRecord(0x01: pkg=com.example.backup user=UserHandle{0} id=1)
+      extras={
+          android.title=String (Backup is off)
+          android.progress=Integer (1)
+      }`;
+    const photos = (progress: number, max: number) => `    NotificationRecord(0x02: pkg=com.google.android.apps.photos user=UserHandle{0} id=2)
+      extras={
+          android.title=String (Backing up)
+          android.progress=Integer (${progress})
+          android.progressMax=Integer (${max})
+      }`;
+    const dump = (...records: string[]) => ["  Notification List:", ...records, "  Ranking Config:", "    com.example.backup: Backup paused"].join("\n");
+
+    expect(parseGooglePhotosNotification(dump(otherApp, photos(7, 10), otherApp))).toEqual({
+      state: "uploading",
+      detail: "Google Photos is actively backing up the emulated camera roll.",
+      completed: 7,
+      total: 10,
+    });
+    expect(parseGooglePhotosNotification(dump(photos(0, 0)))).toEqual({
+      state: "uploading",
+      detail: "Google Photos is actively backing up the emulated camera roll.",
+    });
+    expect(parseGooglePhotosNotification(`${dump(otherApp)}\n    com.google.android.apps.photos`)).toBeUndefined();
+  });
 });
