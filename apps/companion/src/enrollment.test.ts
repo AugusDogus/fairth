@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { beginEnrollment, completeEnrollment, parsePairingScan, type EnrollmentRedemption } from "./enrollment";
+import { beginEnrollment, completeEnrollment, pairedSettings, parsePairingScan, type EnrollmentRedemption } from "./enrollment";
+import { defaultSettings } from "./types";
 
 const now = 1_800_000_000_000;
 const deviceCode = "abcdefghijklmnopqrstuvwxyz0123456789ABCD";
@@ -46,6 +47,31 @@ describe("companion QR pairing", () => {
     expect(parsePairingScan(pairingUri({ endpoint: "https://owner:secret@fairth.example.ts.net" }), now)).toEqual({
       ok: false,
       message: "This Fairth QR code contains an invalid appliance address.",
+    });
+  });
+});
+
+describe("settings after pairing", () => {
+  const settings = {
+    ...defaultSettings,
+    primaryEndpoint: "https://fairth.example/",
+    lanEndpoint: "http://unraid.local:3000",
+    wifiOnly: false,
+    automaticSync: true,
+  };
+
+  test("keeps the LAN address when the appliance address is unchanged", () => {
+    expect(pairedSettings(settings, "https://fairth.example")).toEqual({
+      ...settings,
+      primaryEndpoint: "https://fairth.example",
+    });
+  });
+
+  test("drops the old LAN address when pairing with a different appliance", () => {
+    expect(pairedSettings(settings, "https://new.example")).toEqual({
+      ...settings,
+      primaryEndpoint: "https://new.example",
+      lanEndpoint: "",
     });
   });
 });

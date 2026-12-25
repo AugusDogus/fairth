@@ -26,6 +26,7 @@ import { initializeDatabase, loadSettings, saveSettings } from "./src/database";
 import {
   beginEnrollment,
   completeEnrollment,
+  pairedSettings,
   parsePairingScan,
   type EnrollmentChallenge,
   type EnrollmentResult,
@@ -397,7 +398,7 @@ function CompanionApp() {
 
   async function savePairing(token: string, baseUrl: string): Promise<void> {
     await saveToken(token);
-    const nextSettings = { ...settings, primaryEndpoint: baseUrl };
+    const nextSettings = pairedSettings(settings, baseUrl);
     await saveSettings(nextSettings);
     handledPairingUrl = launchUrl.current;
     setSettings(nextSettings);

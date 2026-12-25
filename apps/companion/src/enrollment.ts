@@ -1,5 +1,6 @@
 import { createAuthClient } from "better-auth/client";
 import { deviceAuthorizationClient } from "better-auth/client/plugins";
+import type { SyncSettings } from "./types";
 
 const clientId = "fairth-companion";
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code";
@@ -32,6 +33,12 @@ function endpoint(value: string): string {
 
 function client(baseUrl: string) {
   return createAuthClient({ baseURL: baseUrl, plugins: [deviceAuthorizationClient()] });
+}
+
+/** Uploads try the LAN address first, so one saved for a different appliance must not survive pairing. */
+export function pairedSettings(settings: SyncSettings, baseUrl: string): SyncSettings {
+  const sameAppliance = endpoint(settings.primaryEndpoint) === endpoint(baseUrl);
+  return { ...settings, primaryEndpoint: baseUrl, lanEndpoint: sameAppliance ? settings.lanEndpoint : "" };
 }
 
 export function parsePairingScan(value: string, now = Date.now()): PairingScanResult {
