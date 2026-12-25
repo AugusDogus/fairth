@@ -1,10 +1,13 @@
 import { spawn } from "node:child_process";
 import { access, rm, writeFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, extname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AndroidAction, AndroidOnboarding, AndroidStep, GooglePhotosProgress } from "@fairth/android-rpc";
 import type { Config } from "./config.js";
 import { googlePhotosUiStatus, nextPhotosUiDecision, parseGooglePhotosNotification, parseUiNodes } from "./photos.js";
+
+/** Pushing or hashing a multi-gigabyte video inside Android can take many minutes. */
+const MEDIA_TIMEOUT_MS = 30 * 60_000;
 
 export type CommandResult =
   | Readonly<{ ok: true; stdout: string; stderr: string }>
@@ -41,6 +44,11 @@ export function destinationDigestScript(destination: string): string {
 
 export function destinationDigestMatches(output: string, expectedSha256: string): boolean {
   return output.split(/\s+/, 1)[0] === expectedSha256;
+}
+
+function alternativeFilename(filename: string, sha256: string): string {
+  const extension = extname(filename);
+  return `${basename(filename, extension)}-${sha256.slice(0, 8)}${extension}`;
 }
 
 async function run(command: string, args: readonly string[], timeoutMs = 30_000): Promise<CommandResult> {
@@ -95,6 +103,11 @@ export function createAdb(config: Config) {
     return command(["shell", `su 0 sh -c ${shellQuote(script)}`]);
   }
 
+  // One argument: adb joins separate ones unquoted, which would leave the old dump in place to be read again.
+  async function dumpUi(path: string): Promise<CommandResult> {
+    return command(["shell", `rm -f ${path}; uiautomator dump ${path} >/dev/null && cat ${path}`], 15_000);
+  }
+
   async function photosSetupReady(): Promise<boolean> {
     try {
       await access(photosReadyPath);
@@ -117,10 +130,7 @@ export function createAdb(config: Config) {
     if (!await photosSetupReady()) {
       return { state: "needs_setup", detail: "Google Photos backup has not been configured on the emulated phone." };
     }
-    const hierarchy = await command([
-      "shell", "sh", "-c",
-      "rm -f /sdcard/fairth-status-window.xml; uiautomator dump /sdcard/fairth-status-window.xml >/dev/null && cat /sdcard/fairth-status-window.xml",
-    ], 15_000);
+    const hierarchy = await dumpUi("/sdcard/fairth-status-window.xml");
     if (hierarchy.ok) {
       const uiStatus = googlePhotosUiStatus(parseUiNodes(hierarchy.stdout));
       if (uiStatus === "disabled") {
@@ -234,10 +244,7 @@ export function createAdb(config: Config) {
     let lastAction = "open Google Photos";
     for (let attempt = 0; attempt < 20; attempt += 1) {
       await delay(attempt === 0 ? 1_500 : 750);
-      const hierarchy = await command([
-        "shell", "sh", "-c",
-        "rm -f /sdcard/fairth-window.xml; uiautomator dump /sdcard/fairth-window.xml >/dev/null && cat /sdcard/fairth-window.xml",
-      ], 15_000);
+      const hierarchy = await dumpUi("/sdcard/fairth-window.xml");
       if (!hierarchy.ok) {
         lastAction = "read the current Android screen";
         continue;
@@ -261,16 +268,23 @@ export function createAdb(config: Config) {
     };
   }
 
-  async function importMedia(localPath: string, remoteFilename: string, capturedAtMs: number, expectedSha256: string): Promise<CommandResult> {
+  async function importMedia(localPath: string, originalFilename: string, capturedAtMs: number, expectedSha256: string): Promise<CommandResult> {
     const directory = config.androidMediaDirectory;
-    const partial = `${directory}/.${remoteFilename}.partial`;
-    const destination = `${directory}/${remoteFilename}`;
     const createDirectory = await command(["shell", "mkdir", "-p", directory]);
     if (!createDirectory.ok) return createDirectory;
-    const destinationDigest = await command(["shell", destinationDigestScript(destination)]);
+    const digestOf = (filename: string) => command(["shell", destinationDigestScript(`${directory}/${filename}`)], MEDIA_TIMEOUT_MS);
+    let remoteFilename = originalFilename;
+    let destinationDigest = await digestOf(remoteFilename);
+    if (destinationDigest.ok && destinationDigest.stdout !== "missing" && !destinationDigestMatches(destinationDigest.stdout, expectedSha256)) {
+      // Different media already uses this name. The alternative is deterministic so a retry finds its own earlier copy.
+      remoteFilename = alternativeFilename(originalFilename, expectedSha256);
+      destinationDigest = await digestOf(remoteFilename);
+    }
     if (!destinationDigest.ok) return destinationDigest;
+    const partial = `${directory}/.${remoteFilename}.partial`;
+    const destination = `${directory}/${remoteFilename}`;
     if (destinationDigest.stdout === "missing") {
-      const push = await command(["push", localPath, partial], 30 * 60_000);
+      const push = await command(["push", localPath, partial], MEDIA_TIMEOUT_MS);
       if (!push.ok) return push;
       const move = await command(["shell", `mv ${shellQuote(partial)} ${shellQuote(destination)}`]);
       if (!move.ok) return move;
