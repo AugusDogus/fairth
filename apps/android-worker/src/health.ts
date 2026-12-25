@@ -46,7 +46,7 @@ export function createHealthServer(port: number, adb: ReturnTypeAdb, database: I
       imports: database.counts(),
     });
   });
-  server.listen(port, "0.0.0.0", () => {
+  server.listen(port, "127.0.0.1", () => {
     console.log(JSON.stringify({ level: "info", event: "health_listening", port }));
   });
   return server;

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Test double for adb. Like the real one, it joins shell arguments with spaces and lets the device shell parse the result.
+root=$FAKE_ANDROID_ROOT
+am() { :; }
+content() { ls "$root/camera"; }
+dumpsys() { :; }
+uiautomator() { echo "ERROR: could not get idle state."; }
+
+[ "$1" = connect ] && exit 0
+shift 2
+case "$1" in
+  push) echo "$3" >> "$root/pushes"; cp "$2" "$3" ;;
+  shell) shift; eval "$(printf '%s' "$*" | sed "s#/sdcard#$root/sdcard#g")" ;;
+esac

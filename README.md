@@ -166,7 +166,7 @@ Large media uses this resumable protocol:
 
 Incomplete sessions stay under `/incoming/.uploads` and can resume after service restarts. Completed files are atomically moved to `/incoming/ready` with a metadata sidecar.
 
-For direct NAS copies, set `INCOMING_PATH` to a writable Unraid share such as `/mnt/user/photos-incoming`, then write media to its `drop` directory. The Android worker waits until size and modification time remain unchanged for `ANDROID_WORKER_STABLE_FOR_MS`. Imported or duplicate source files move to the dated `/incoming/archive` tree rather than being deleted.
+For direct NAS copies, set `INCOMING_PATH` to a writable Unraid share such as `/mnt/user/photos-incoming`, then write media to its `drop` directory. The Android worker waits until size and modification time remain unchanged for `ANDROID_WORKER_STABLE_FOR_MS`. Imported or duplicate source files move to the dated `/incoming/archive` tree rather than being deleted. If Android already holds different media under the same filename, the new file is imported as `<name>-<first 8 characters of its SHA-256>.<ext>`. Time when Android is unreachable does not count toward the retry limit.
 
 ## MCP
 

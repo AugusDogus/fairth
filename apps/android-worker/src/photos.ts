@@ -21,14 +21,29 @@ export type PhotosUiDecision =
 export type GooglePhotosUiStatus = "enabled" | "disabled" | "blocked" | "unknown";
 
 function notificationNumber(output: string, name: string): number | undefined {
-  const match = new RegExp(`android\\.${name}\\s*[=:]\\s*(\\d+)`, "i").exec(output);
+  const match = new RegExp(`android\\.${name}\\s*[=:]\\s*(?:Integer \\()?(\\d+)`, "i").exec(output);
   if (match?.[1] === undefined) return undefined;
   const value = Number(match[1]);
   return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-export function parseGooglePhotosNotification(output: string): GooglePhotosProgress | undefined {
-  if (!output.includes("com.google.android.apps.photos")) return undefined;
+/** Keeps only the Photos records of a notification dump. A record ends at the next line indented no deeper than its header. */
+function photosNotificationRecords(dump: string): string {
+  const kept: string[] = [];
+  let recordIndent: number | undefined;
+  for (const line of dump.split("\n")) {
+    if (line.trim().length === 0) continue;
+    const indent = line.search(/\S/);
+    const packageName = /^\s*NotificationRecord\b.*?\bpkg=([\w.]+)/.exec(line)?.[1];
+    if (packageName !== undefined) recordIndent = packageName === "com.google.android.apps.photos" ? indent : undefined;
+    else if (recordIndent !== undefined && indent <= recordIndent) recordIndent = undefined;
+    if (recordIndent !== undefined) kept.push(line);
+  }
+  return kept.join("\n");
+}
+
+export function parseGooglePhotosNotification(dump: string): GooglePhotosProgress | undefined {
+  const output = photosNotificationRecords(dump);
   const normalized = output.replaceAll(/\s+/g, " ").trim();
   if (/backup (?:is )?off|backup stopped/i.test(normalized)) {
     return { state: "needs_setup", detail: "Google Photos reports that backup is off." };
@@ -41,15 +56,17 @@ export function parseGooglePhotosNotification(output: string): GooglePhotosProgr
   }
   if (!/backing up|uploading/i.test(normalized)) return undefined;
 
-  const completed = notificationNumber(output, "progress");
   const total = notificationNumber(output, "progressMax");
+  // An indeterminate progress bar reports 0 of 0.
+  const determinate = total !== 0;
+  const completed = determinate ? notificationNumber(output, "progress") : undefined;
   const remainingMatch = /(\d+)\s+(?:items?\s+)?(?:left|remaining)/i.exec(normalized);
   const remaining = remainingMatch?.[1] === undefined ? undefined : Number(remainingMatch[1]);
   return {
     state: "uploading",
     detail: "Google Photos is actively backing up the emulated camera roll.",
     ...(completed === undefined ? {} : { completed }),
-    ...(total === undefined ? {} : { total }),
+    ...(total === undefined || !determinate ? {} : { total }),
     ...(remaining === undefined || !Number.isSafeInteger(remaining) ? {} : { remaining }),
   };
 }
