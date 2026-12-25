@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun --bun next build --webpack && bun build ./src/healthcheck.ts --target bun --outdir dist --sourcemap=external",
+    "build": "bun --bun next build --webpack",
     "dev": "next dev",
     "start": "bun --bun next start",
     "typecheck": "tsc -p tsconfig.json --noEmit"

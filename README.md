@@ -8,7 +8,7 @@ Fairth is a self-hosted photo backup bridge for Google Photos. Send photos and v
 
 ![Fairth architecture](media/fairth-flow.svg)
 
-Fairth deploys as two containers on a private Docker network. The non-privileged application container runs Next.js, the Android worker, and the scrcpy/noVNC viewer. The privileged Redroid container runs only Android. ADB crosses the private network and is never published to the host. The `apps/` and `packages/` boundaries organize the application code without creating more deployment units.
+Fairth deploys as two containers on a private Docker network. The non-privileged application container runs Next.js, the Android worker, and the scrcpy/noVNC viewer. The privileged Redroid container runs only Android. ADB is published only on the private network's gateway address, never on a LAN interface. The `apps/` and `packages/` boundaries organize the application code without creating more deployment units.
 
 ## What is included
 
@@ -63,56 +63,13 @@ Start both containers with one wrapper command. It uses ordinary `docker network
 bin/fairth-android up
 ```
 
-The equivalent deployment is one private network plus two containers:
+The wrapper is the supported way to start Fairth. It passes Android the network's gateway address and the kernel workarounds it needs, waits for Android to boot, and recreates the Android container when provisioning requires it.
 
-```bash
-docker network create fairth
-
-docker run -d \
-  --name fairth-android \
-  --privileged \
-  --restart unless-stopped \
-  --network fairth \
-  --network-alias android \
-  --tmpfs /dev/__properties__ \
-  -v fairth-android-data:/data \
-  localhost/fairth-redroid:11-gapps-ndk-magisk \
-  androidboot.hardware=redroid \
-  androidboot.redroid_width=1080 \
-  androidboot.redroid_height=2400 \
-  androidboot.redroid_dpi=420 \
-  androidboot.redroid_fps=30 \
-  androidboot.use_memfd=true \
-  ro.product.cpu.abilist=x86_64,arm64-v8a,x86,armeabi-v7a \
-  ro.product.cpu.abilist64=x86_64,arm64-v8a \
-  ro.product.cpu.abilist32=x86,armeabi-v7a \
-  ro.dalvik.vm.isa.arm=x86 \
-  ro.dalvik.vm.isa.arm64=x86_64 \
-  ro.enable.native.bridge.exec=1 \
-  ro.vendor.enable.native.bridge.exec=1 \
-  ro.vendor.enable.native.bridge.exec64=1 \
-  ro.dalvik.vm.native.bridge=libndk_translation.so \
-  ro.ndk_translation.version=0.2.3
-
-docker run -d \
-  --name fairth \
-  --restart unless-stopped \
-  --network fairth \
-  --env-file .env \
-  -e ADB_ENDPOINT=android:5555 \
-  -p 3000:3000 \
-  -p 127.0.0.1:6080:6080 \
-  -v fairth-data:/data \
-  -v fairth-incoming:/incoming \
-  -v "$PWD/artifacts:/artifacts:ro" \
-  localhost/fairth:latest
-```
-
-The wrapper supplies the same Redroid properties using display values from `.env`. Create the owner, then open `/onboarding`. That page verifies automated Android setup and embeds the Android screen needed for Google sign-in.
+Create the owner, then open `/onboarding`. That page verifies automated Android setup and embeds the Android screen needed for Google sign-in.
 
 Google does not provide a supported way for a separate web OAuth callback to inject an account into Android's system account store. The browser view keeps credential entry in Google's Android UI. Fairth never receives or stores the Google password. The persistent Android `/data` mount preserves the resulting account across container restarts.
 
-ADB stays on the private Docker network, and the worker API stays on loopback inside the Fairth container. Only ports 3000 and 6080 are published. Keep the Android viewer on a trusted LAN, tailnet, or SSH tunnel because it provides full control of Android.
+The launcher publishes ADB on the Fairth network's gateway address (port 5555), because Android can reject direct traffic from another container. It is not reachable on LAN interfaces, but any process on the Docker host can connect to it and control Android. The worker API is not published. Only ports 3000 and 6080 are published for clients. Keep the Android viewer on a trusted LAN, tailnet, or SSH tunnel because it provides full control of Android.
 
 ## Automated Android provisioning
 
@@ -123,7 +80,7 @@ artifacts/apks/*.apk       PixelMask and other additional APKs
 artifacts/modules/*.zip    LSPosed Zygisk module
 ```
 
-Google Photos is part of the Fairth Redroid image. The Android worker detects it through Android's package manager, then hashes the user-supplied artifacts at startup, installs changed APKs, enables Zygisk, installs changed modules, and reboots Android when needed. It enables PixelMask in LSPosed, replaces only PixelMask's scope with `com.kinginu.pixelmask` and `com.google.android.apps.photos`, restarts Android, and verifies the saved state. PixelMask's upstream default is the original Pixel profile, so Fairth does not need to write private PixelMask preferences. Applied artifact state persists, so ordinary restarts do not reinstall it. Use the onboarding page or `bin/fairth-android reconcile` to retry after fixing a missing artifact or Android prerequisite.
+Google Photos is part of the Fairth Redroid image. The Android worker detects it through Android's package manager, then hashes the user-supplied artifacts at startup, installs changed APKs, enables Zygisk, and installs changed modules. It enables PixelMask in LSPosed, replaces only PixelMask's scope with `com.kinginu.pixelmask` and `com.google.android.apps.photos`, and verifies the saved state. Activating modules or PixelMask requires recreating the Android container, which `bin/fairth-android up` does automatically. PixelMask's upstream default is the original Pixel profile, so Fairth does not need to write private PixelMask preferences. Applied artifact state persists, so ordinary restarts do not reinstall it. Use the onboarding page or `bin/fairth-android reconcile` to retry after fixing a missing artifact or Android prerequisite. Neither can recreate Android: if `reconcile` exits with status 75, or the onboarding page reports that provisioning exited with 75, run `bin/fairth-android down` and then `bin/fairth-android up` to finish. Android data is preserved.
 
 The authenticated `/onboarding` page reports every automatic check and embeds the private Android viewer for the remaining setup:
 
