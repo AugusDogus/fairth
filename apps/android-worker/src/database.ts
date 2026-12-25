@@ -6,7 +6,7 @@ export type ImportRecord = Readonly<{
   hash: string;
   sourcePath: string;
   filename: string;
-  status: "pending" | "imported" | "failed" | "duplicate";
+  status: "pending" | "imported" | "failed";
   attempts: number;
   nextAttemptAt: number;
   error?: string;
@@ -18,7 +18,7 @@ function parseRecord(value: unknown): ImportRecord | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const row = Object.fromEntries(Object.entries(value));
   if (typeof row.hash !== "string" || typeof row.source_path !== "string" || typeof row.filename !== "string") return undefined;
-  if (row.status !== "pending" && row.status !== "imported" && row.status !== "failed" && row.status !== "duplicate") return undefined;
+  if (row.status !== "pending" && row.status !== "imported" && row.status !== "failed") return undefined;
   if (typeof row.attempts !== "number" || typeof row.next_attempt_at !== "number") return undefined;
   return {
     hash: row.hash,
@@ -47,9 +47,14 @@ export function createImportDatabase(dataDirectory: string) {
       next_attempt_at INTEGER NOT NULL DEFAULT 0,
       error TEXT,
       imported_at TEXT,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      duplicate_count INTEGER NOT NULL DEFAULT 0
     );
   `);
+  const hasDuplicateCount = database.prepare("SELECT 1 FROM pragma_table_info('imports') WHERE name = 'duplicate_count'").get() !== null;
+  if (!hasDuplicateCount) database.exec("ALTER TABLE imports ADD COLUMN duplicate_count INTEGER NOT NULL DEFAULT 0");
+  // Earlier versions replaced the imported status when a duplicate arrived.
+  database.exec("UPDATE imports SET status = 'imported', duplicate_count = duplicate_count + 1 WHERE status = 'duplicate'");
   const findStatement = database.prepare("SELECT * FROM imports WHERE hash = ?");
   const beginStatement = database.prepare(`
     INSERT INTO imports (hash, source_path, filename, status, attempts, next_attempt_at, updated_at)
@@ -63,12 +68,13 @@ export function createImportDatabase(dataDirectory: string) {
       updated_at = excluded.updated_at
   `);
   const successStatement = database.prepare("UPDATE imports SET status = 'imported', imported_at = ?, error = NULL, updated_at = ? WHERE hash = ?");
-  const duplicateStatement = database.prepare("UPDATE imports SET status = 'duplicate', imported_at = ?, error = NULL, updated_at = ? WHERE hash = ?");
+  const duplicateStatement = database.prepare("UPDATE imports SET duplicate_count = duplicate_count + 1 WHERE hash = ?");
   const failureStatement = database.prepare("UPDATE imports SET status = 'failed', next_attempt_at = ?, error = ?, updated_at = ? WHERE hash = ?");
+  const deferStatement = database.prepare("UPDATE imports SET status = 'failed', attempts = MAX(attempts - 1, 0), next_attempt_at = ?, error = ?, updated_at = ? WHERE hash = ?");
   // Newest first; the cursor is the last row's (updated_at, hash), so pages stay stable while rows change.
   const listStatement = database.prepare(`
     SELECT * FROM imports
-    WHERE (?1 IS NULL OR status = ?1)
+    WHERE (?1 IS NULL OR status = ?1 OR (?1 = 'duplicate' AND duplicate_count > 0))
       AND (?5 IS NULL OR hash = ?5)
       AND (?2 IS NULL OR updated_at < ?2 OR (updated_at = ?2 AND hash < ?3))
     ORDER BY updated_at DESC, hash DESC
@@ -106,12 +112,16 @@ export function createImportDatabase(dataDirectory: string) {
       const now = new Date().toISOString();
       successStatement.run(now, now, hash);
     },
+    /** Counts another copy of imported media, leaving the original import as it was. */
     duplicate(hash: string): void {
-      const now = new Date().toISOString();
-      duplicateStatement.run(now, now, hash);
+      duplicateStatement.run(hash);
     },
     failure(hash: string, message: string, nextAttemptAt: number): void {
       failureStatement.run(nextAttemptAt, message, new Date().toISOString(), hash);
+    },
+    /** Records a failure that was not the file's fault, so the attempt does not count toward the retry limit. */
+    defer(hash: string, message: string, nextAttemptAt: number): void {
+      deferStatement.run(nextAttemptAt, message, new Date().toISOString(), hash);
     },
     list(input: ImportListInput): ImportListPage {
       const [updatedAt, hash] = parseCursor(input.cursor);
@@ -139,7 +149,7 @@ export function createImportDatabase(dataDirectory: string) {
       return retryStatement.run(new Date().toISOString(), hash ?? null).changes;
     },
     counts(): ImportProgress {
-      const rows = database.prepare("SELECT status, COUNT(*) AS count FROM imports GROUP BY status").all();
+      const rows = database.prepare("SELECT status, COUNT(*) AS count FROM imports GROUP BY status UNION ALL SELECT 'duplicate', COALESCE(SUM(duplicate_count), 0) FROM imports").all();
       const counts: ImportProgress = { pending: 0, imported: 0, failed: 0, duplicate: 0 };
       for (const value of rows) {
         if (typeof value !== "object" || value === null) continue;
