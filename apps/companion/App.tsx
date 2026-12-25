@@ -75,7 +75,8 @@ type AppScreen =
 
 const connectScreen = { kind: "connect", busy: false, error: null } as const;
 
-// Android returns the same launch link again whenever CompanionApp remounts.
+// Android returns the same launch link again whenever CompanionApp remounts, even in a new activity.
+// Only a successful pairing retires it, so a failed or cancelled link can be opened again.
 let handledPairingUrl: string | null = null;
 
 type HistoryRetryState =
@@ -201,6 +202,7 @@ function CompanionApp() {
   const [screen, setScreen] = useState<AppScreen>({ kind: "loading" });
   const [historyView, setHistoryView] = useState<HistoryView>({ kind: "closed" });
   const historyPageLoading = useRef(false);
+  const launchUrl = useRef<string | null>(null);
   const pairingAttempt = useRef(0);
   const pairingOrigin = useRef<PairingOrigin>(connectScreen);
   const showingHistory = historyView.kind !== "closed";
@@ -209,7 +211,9 @@ function CompanionApp() {
   useEffect(() => {
     let active = true;
     void Linking.getInitialURL().then((url) => {
-      if (active && url !== null && url !== handledPairingUrl) setPendingPairingLink({ source: "launch", url });
+      if (!active) return;
+      launchUrl.current = url;
+      if (url !== null && url !== handledPairingUrl) setPendingPairingLink({ source: "launch", url });
     });
     const subscription = Linking.addEventListener("url", ({ url }) => setPendingPairingLink({ source: "event", url }));
     return () => {
@@ -221,7 +225,6 @@ function CompanionApp() {
   useEffect(() => {
     if (pendingPairingLink === null || pairingLinkOrigin === null) return;
     setPendingPairingLink(null);
-    handledPairingUrl = pendingPairingLink.url;
     void openPairingLink(pendingPairingLink, pairingLinkOrigin);
   }, [pendingPairingLink, pairingLinkOrigin === null]);
 
@@ -396,6 +399,7 @@ function CompanionApp() {
     await saveToken(token);
     const nextSettings = { ...settings, primaryEndpoint: baseUrl };
     await saveSettings(nextSettings);
+    handledPairingUrl = launchUrl.current;
     setSettings(nextSettings);
     setPendingPairingLink(null);
     if (pairingOrigin.current.kind !== "home") {
