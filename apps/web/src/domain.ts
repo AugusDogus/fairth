@@ -1,4 +1,4 @@
-import { basename } from "node:path";
+import { basename, extname } from "node:path";
 
 export type UploadMetadata = Readonly<{
   deviceId?: string;
@@ -21,10 +21,18 @@ export type ParseResult<T> =
 
 const SHA256 = /^[a-f0-9]{64}$/i;
 
+/** Shortens a name by cutting its stem, so the extension that importing depends on survives. */
+export function shortenFilename(filename: string, maximum: number): string {
+  if (filename.length <= maximum) return filename;
+  const extension = extname(filename);
+  // A long "extension" is just a name with an early dot.
+  return extension.length > 10 ? filename.slice(0, maximum) : `${filename.slice(0, maximum - extension.length)}${extension}`;
+}
+
 export function safeFilename(input: string): string {
   const leaf = basename(input).normalize("NFKC");
-  const safe = leaf.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^\.+/, "").slice(0, 180);
-  return safe.length > 0 ? safe : "upload.bin";
+  const safe = leaf.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^\.+/, "");
+  return safe.length > 0 ? shortenFilename(safe, 180) : "upload.bin";
 }
 
 function optionalString(value: unknown, maximum: number): string | undefined {
