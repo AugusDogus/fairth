@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { ImportListInput } from "@fairth/android-rpc";
+import { TRPCClientError } from "@trpc/client";
 import { createAuthService } from "../auth";
 import type { Config } from "../config";
 import { consentRequest, oauthRedirectUrl, signedOAuthQuery, type PageSearchParams } from "../oauth-pages";
 import { createCompanionPresence } from "../presence";
 import { createUploadStorage } from "../storage";
 import { createMcpEndpoint, protectedResourceMetadataUrl } from "./http";
-import type { AndroidApi } from "./server";
+import { maxInlineBytes, type AndroidApi, type FairthMcpContext } from "./server";
 import { createUploadLinks } from "./upload-link";
 
 const base = "http://127.0.0.1:3000";
@@ -60,7 +61,13 @@ function fakeAndroid(calls: string[]): AndroidApi {
   };
 }
 
-async function fixture() {
+type FixtureOptions = Readonly<{
+  maxUploadBytes?: number;
+  android?: Partial<AndroidApi>;
+  fetchFile?: FairthMcpContext["fetchFile"];
+}>;
+
+async function fixture(options: FixtureOptions = {}) {
   const root = await mkdtemp(join(tmpdir(), "fairth-mcp-"));
   const config: Config = {
     host: "127.0.0.1",
@@ -70,7 +77,7 @@ async function fixture() {
     androidWorkerUrl: "http://127.0.0.1:3001",
     androidViewerUrl: "https://viewer.example/vnc.html",
     publicBaseUrl: base,
-    maxUploadBytes: 1024 * 1024,
+    maxUploadBytes: options.maxUploadBytes ?? 1024 * 1024,
     chunkBytes: 4,
     mcpResource: resource,
   };
@@ -93,10 +100,11 @@ async function fixture() {
     context: {
       config,
       authService,
-      android: fakeAndroid(calls),
+      android: { ...fakeAndroid(calls), ...options.android },
       storage,
       presence: createCompanionPresence(config.authDataRoot),
       uploadLinks,
+      ...(options.fetchFile === undefined ? {} : { fetchFile: options.fetchFile }),
     },
   });
   const authHandler = (path: string, init?: RequestInit) => authService.auth.handler(new Request(`${base}/api/auth${path}`, init));
@@ -354,6 +362,72 @@ describe("MCP over OAuth", () => {
     }
   });
 
+  test("accepts inline media up to the advertised limit and points larger files to an upload link", async () => {
+    const f = await fixture({ maxUploadBytes: 2 * maxInlineBytes });
+    try {
+      const { access_token: token } = await f.connect("fairth:upload offline_access");
+      const largest = await f.callTool(token, "upload_media", { data_base64: Buffer.alloc(maxInlineBytes, 1).toString("base64"), filename: "a.jpg" });
+      expect(largest.structuredContent).toMatchObject({ size: maxInlineBytes, status: "queued" });
+      const tooLarge = await f.callTool(token, "upload_media", { data_base64: Buffer.alloc(maxInlineBytes + 1, 1).toString("base64"), filename: "a.jpg" });
+      expect(tooLarge.isError).toBe(true);
+      expect(tooLarge.content[0]?.text).toContain("Use create_upload_link instead");
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  test("stores the bytes of a data URL and refuses malformed or non-media inline data", async () => {
+    const f = await fixture();
+    try {
+      const { access_token: token } = await f.connect("fairth:upload offline_access");
+      expect((await f.callTool(token, "upload_media", { data_base64: "not base64!", filename: "a.jpg" })).content[0]?.text).toContain("not valid base64");
+      expect((await f.callTool(token, "upload_media", { data_base64: "data:text/html;base64,AAAA", filename: "a.jpg" })).content[0]?.text).toContain("not a photo or video");
+      expect(await readdir(join(f.root, "ready"))).toEqual([]);
+
+      const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02]);
+      const result = await f.callTool(token, "upload_media", { data_base64: `data:image/jpeg;base64,${bytes.toString("base64")}` });
+      expect(result.structuredContent).toEqual({
+        filename: expect.stringMatching(/\.jpg$/), sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length, status: "queued",
+      });
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  test("uploads from a URL whose path has a malformed percent escape", async () => {
+    const f = await fixture({
+      fetchFile: async (url) => ({ body: Readable.from([Buffer.from(url)]), contentType: "image/jpeg", filename: undefined, finalUrl: new URL(url) }),
+    });
+    try {
+      const { access_token: token } = await f.connect("fairth:upload offline_access");
+      const named = await f.callTool(token, "upload_media", { url: "https://host.example/1/100%.jpg", filename: "ok.jpg" });
+      expect(named.structuredContent).toMatchObject({ filename: expect.stringContaining("ok.jpg"), status: "queued" });
+      const unnamed = await f.callTool(token, "upload_media", { url: "https://host.example/2/100%.jpg" });
+      expect(unnamed.structuredContent).toMatchObject({ filename: expect.stringMatching(/100.*\.jpg$/), status: "queued" });
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  test("tells an error the Android worker reported from a worker that did not answer", async () => {
+    const failures = [
+      TRPCClientError.from({ error: { message: "The cursor is not valid.", code: -32603, data: { code: "INTERNAL_SERVER_ERROR", httpStatus: 500, stack: "secret stack" } } }),
+      TRPCClientError.from(new Error("Unable to connect.")),
+    ];
+    const f = await fixture({ android: { listImports: async () => { throw failures.shift(); } } });
+    try {
+      const { access_token: token } = await f.connect("fairth:read offline_access");
+      const reported = await f.callTool(token, "list_imports", { cursor: "bogus" });
+      expect(reported.isError).toBe(true);
+      expect(reported.content[0]?.text).toContain("The cursor is not valid.");
+      expect(reported.content[0]?.text).not.toContain("did not answer");
+      expect(reported.content[0]?.text).not.toContain("secret stack");
+      expect((await f.callTool(token, "list_imports")).content[0]?.text).toContain("did not answer (Unable to connect.)");
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   test("upload links are single use, bound to their file, and void after the client disconnects", async () => {
     const f = await fixture();
     try {
@@ -379,6 +453,12 @@ describe("MCP over OAuth", () => {
       expect(stored).toMatchObject({ sha256, size: bytes.length });
 
       expect((await f.callTool(token, "create_upload_link", { filename: "clip.exe" })).isError).toBe(true);
+
+      // The stored name is sanitized, so the command must not present it as the client's local path.
+      const spaced = await f.callTool(token, "create_upload_link", { filename: "Beach Day.JPG" });
+      expect(spaced.content[0]?.text).toContain("--upload-file '<path to the file>'");
+      const spacedLink = f.uploadLinks.redeem(new URL(String(spaced.structuredContent?.upload_url)).pathname.split("/").at(-1) ?? "");
+      expect(spacedLink).toMatchObject({ ok: true, claims: { filename: "Beach_Day.JPG" } });
     } finally {
       await f.cleanup();
     }

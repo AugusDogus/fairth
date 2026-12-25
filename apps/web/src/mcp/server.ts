@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import { McpServer, requireScopes, type CallToolResult } from "@modelcontextprotocol/server";
+import { TRPCClientError } from "@trpc/client";
 import { z } from "zod";
 import {
   AndroidOnboardingSchema,
@@ -17,7 +18,7 @@ import type { Config } from "../config";
 import type { CompanionPresence } from "../presence";
 import type { UploadStorage } from "../storage";
 import { StorageError } from "../storage";
-import { mediaFilename } from "./media";
+import { decodeInlineMedia, mediaFilename, urlFilename } from "./media";
 import { fetchPublicFile, RemoteFetchError, type RemoteFile } from "./remote-fetch";
 import { describeScope, McpScope } from "./scopes";
 import { uploadLinkSeconds, type UploadLinks } from "./upload-link";
@@ -84,6 +85,8 @@ async function withWorker(work: () => Promise<CallToolResult>): Promise<CallTool
   try {
     return await work();
   } catch (error) {
+    // Only an answer from the worker carries error data. It can include a stack, so pass on just the message.
+    if (error instanceof TRPCClientError && error.data) return fail(`Fairth's Android worker reported an error: ${error.message}`);
     const detail = error instanceof Error ? error.message : "unknown error";
     return fail(`Fairth's Android worker did not answer (${detail}). It may still be starting; retry in a minute, or check bin/fairth-android status on the host.`);
   }
@@ -334,16 +337,16 @@ export function createFairthMcpServer(ctx: FairthMcpContext): McpServer {
     try {
       let stored;
       if (data_base64 !== undefined) {
-        const bytes = Buffer.from(data_base64, "base64");
-        if (bytes.length === 0) return fail("data_base64 decoded to an empty file.");
+        const inline = decodeInlineMedia(data_base64);
+        if (!inline.ok) return fail(inline.message);
+        const { bytes, contentType } = inline;
         if (bytes.length > maxInlineBytes) return fail(`Inline uploads are limited to ${maxInlineBytes} bytes; this file is ${bytes.length}. Use create_upload_link instead.`);
-        const name = mediaFilename([filename]);
+        const name = mediaFilename([filename], contentType);
         if (!name.ok) return fail(name.message);
         stored = await ctx.storage.acceptStream(name.filename, metadata, Readable.from([bytes]));
       } else {
         const remote = await (ctx.fetchFile ?? fetchPublicFile)(url!);
-        const lastSegment = decodeURIComponent(remote.finalUrl.pathname.split("/").at(-1) ?? "");
-        const name = mediaFilename([filename, remote.filename, lastSegment], remote.contentType);
+        const name = mediaFilename([filename, remote.filename, urlFilename(remote.finalUrl)], remote.contentType);
         if (!name.ok) {
           remote.body.destroy();
           return fail(name.message);
@@ -389,7 +392,7 @@ export function createFairthMcpServer(ctx: FairthMcpContext): McpServer {
     });
     const uploadUrl = new URL(`/v1/mcp-uploads/${link.token}`, ctx.config.publicBaseUrl).toString();
     return ok(
-      `PUT the raw bytes of ${name.filename} to this URL within ${uploadLinkSeconds / 60} minutes, once: curl --fail --upload-file '${name.filename}' '${uploadUrl}'\nThe response includes the file's sha256 for list_imports.`,
+      `PUT the raw file bytes, to be stored as ${name.filename}, to this URL within ${uploadLinkSeconds / 60} minutes, once: curl --fail --upload-file '<path to the file>' '${uploadUrl}'\nThe response includes the file's sha256 for list_imports.`,
       { upload_url: uploadUrl, method: "PUT" as const, expires_at: link.expiresAt, max_bytes: size ?? ctx.config.maxUploadBytes },
     );
   });

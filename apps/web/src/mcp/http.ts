@@ -3,7 +3,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { AuthService } from "../auth";
 import { challengeScopes, fairthScopes, McpScope } from "./scopes";
-import { createFairthMcpServer, type FairthMcpContext } from "./server";
+import { createFairthMcpServer, maxInlineBytes, type FairthMcpContext } from "./server";
 
 export type McpEndpointDependencies = Readonly<{
   /** The MCP resource URL that access tokens are bound to. */
@@ -12,6 +12,9 @@ export type McpEndpointDependencies = Readonly<{
   /** Everything but the token-derived identity, which the endpoint fills in per request. */
   context: Omit<FairthMcpContext, "userId" | "clientId" | "scopes">;
 }>;
+
+/** Fits the largest inline upload as base64, with room for a slightly larger one to reach the tool's own error. */
+const maxRequestBodySize = Math.ceil(maxInlineBytes / 3) * 4 + 1024 * 1024;
 
 // Signature, issuer, audience and expiry are already verified; these are the claims tools rely on.
 const AccessTokenClaims = z.object({
@@ -58,6 +61,7 @@ export function createMcpEndpoint(dependencies: McpEndpointDependencies): (reque
         {
           // Serves the current protocol and, statelessly, the 2025 revisions most clients still use.
           legacy: "stateless",
+          maxRequestBodySize,
           // Names only: SDK messages can echo request content.
           onerror: (error) => console.error(JSON.stringify({ level: "error", event: "mcp_request_failed", error: error.name })),
         },
