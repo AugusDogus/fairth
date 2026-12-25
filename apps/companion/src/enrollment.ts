@@ -3,6 +3,7 @@ import { deviceAuthorizationClient } from "better-auth/client/plugins";
 
 const clientId = "fairth-companion";
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code";
+const defaultRequestTimeoutMs = 10_000;
 
 export type EnrollmentRedemption = Readonly<{
   baseUrl: string;
@@ -91,10 +92,32 @@ export function parsePairingScan(value: string, now = Date.now()): PairingScanRe
   };
 }
 
-export async function beginEnrollment(baseUrlValue: string): Promise<EnrollmentChallenge> {
+async function withTimeout<T>(timeoutMs: number, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await request(controller.signal);
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error("Your appliance did not answer in time. Get a new pairing code and try again.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function beginEnrollment(
+  baseUrlValue: string,
+  requestTimeoutMs = defaultRequestTimeoutMs,
+): Promise<EnrollmentChallenge> {
   const baseUrl = endpoint(baseUrlValue);
   if (baseUrl.length === 0) throw new Error("Set an ingestion endpoint before enrolling this device.");
-  const result = await client(baseUrl).device.code({ client_id: clientId, scope: "upload" });
+  const result = await withTimeout(requestTimeoutMs, (signal) => client(baseUrl).device.code({
+    client_id: clientId,
+    scope: "upload",
+    fetchOptions: { signal },
+  }));
   if (result.error !== null) throw new Error(result.error.error_description ?? "The ingestion API could not start device enrollment.");
   if (result.data === null) throw new Error("The ingestion API returned no device enrollment challenge.");
   return {
@@ -112,21 +135,32 @@ function wait(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-export async function completeEnrollment(challenge: EnrollmentRedemption, deviceId: string): Promise<EnrollmentResult> {
+export type EnrollmentOptions = Readonly<{
+  /** Polling stops when this returns false; the caller has already discarded the result. */
+  isActive?: () => boolean;
+  requestTimeoutMs?: number;
+}>;
+
+export async function completeEnrollment(
+  challenge: EnrollmentRedemption,
+  deviceId: string,
+  { isActive = () => true, requestTimeoutMs = defaultRequestTimeoutMs }: EnrollmentOptions = {},
+): Promise<EnrollmentResult> {
   let intervalSeconds = Math.max(1, challenge.intervalSeconds);
   while (Date.now() < challenge.expiresAt) {
-    await wait(intervalSeconds * 1000);
-    const result = await client(challenge.baseUrl).device.token({
+    // QR codes are approved before they are shown, so the first request does not wait.
+    const result = await withTimeout(requestTimeoutMs, (signal) => client(challenge.baseUrl).device.token({
       grant_type: deviceGrant,
       device_code: challenge.deviceCode,
       client_id: clientId,
-      fetchOptions: { headers: { "user-agent": `Fairth Companion/${deviceId}` } },
-    });
+      fetchOptions: { headers: { "user-agent": `Fairth Companion/${deviceId}` }, signal },
+    }));
     if (result.data?.access_token !== undefined) return { ok: true, token: result.data.access_token };
     const code = result.error?.error;
-    if (code === "authorization_pending") continue;
-    if (code === "slow_down") {
-      intervalSeconds += 5;
+    if (code === "authorization_pending" || code === "slow_down") {
+      if (code === "slow_down") intervalSeconds += 5;
+      await wait(intervalSeconds * 1000);
+      if (!isActive()) return { ok: false, message: "Pairing was cancelled." };
       continue;
     }
     if (code === "access_denied") return { ok: false, message: "The Fairth owner denied this device." };
