@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadConfig } from "./config.js";
 import { createStableScanner, sha256 } from "./scanner.js";
 
 describe("stable scanner", () => {
@@ -24,6 +25,56 @@ describe("stable scanner", () => {
       expect(candidates[0]?.mtimeMs).toBeGreaterThan(0);
       expect(await sha256(join(root, "drop", "photo.jpg"))).toBe("721c9525ade2ea8903d343ef25cf68b9bf4ab0aad56bb7b01fbe48d09bc7fcf4");
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("hashes a waiting file once until it changes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fairth-scanner-"));
+    try {
+      await mkdir(join(root, "drop"));
+      const path = join(root, "drop", "photo.jpg");
+      await writeFile(path, "media");
+      let hashes = 0;
+      const scanner = createStableScanner({ ...loadConfig(), incomingRoot: root, stableForMs: 10 }, async (file) => {
+        hashes += 1;
+        if (hashes === 1) throw new Error("read failed");
+        return sha256(file);
+      });
+      const digestAt = async (now: number) => {
+        const [candidate] = await scanner.scan(now);
+        return candidate === undefined ? undefined : scanner.digest(candidate);
+      };
+
+      expect(await digestAt(100)).toBeUndefined();
+      await expect(digestAt(120)).rejects.toThrow("read failed");
+      const first = await digestAt(140);
+      expect(first).toBe(await sha256(path));
+      expect(await digestAt(160)).toBe(first);
+      expect(hashes).toBe(2);
+
+      await writeFile(path, "changed media");
+      expect(await digestAt(180)).toBeUndefined();
+      expect(await digestAt(200)).toBe(await sha256(path));
+      expect(hashes).toBe(3);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.getuid?.() === 0)("skips a path it cannot inspect", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fairth-scanner-"));
+    const locked = join(root, "drop", "a-locked");
+    try {
+      await mkdir(locked, { recursive: true });
+      await writeFile(join(locked, "a.jpg"), "a");
+      await writeFile(join(root, "drop", "b.jpg"), "b");
+      await chmod(locked, 0o444);
+      const scanner = createStableScanner({ ...loadConfig(), incomingRoot: root, stableForMs: 10 });
+      await scanner.scan(100);
+      expect((await scanner.scan(120)).map((candidate) => candidate.path)).toEqual([join(root, "drop", "b.jpg")]);
+    } finally {
+      await chmod(locked, 0o755);
       await rm(root, { recursive: true, force: true });
     }
   });
