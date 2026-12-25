@@ -14,7 +14,7 @@ export default async function DevicePage({ searchParams }: DevicePageProps) {
   const { getRuntime } = await import("@/runtime");
   const requestHeaders = new Headers(await headers());
   const { authService } = await getRuntime();
-  const session = await authService.auth.api.getSession({ headers: requestHeaders });
+  const session = await authService.ownerSession(requestHeaders);
   const returnPath = `/device?user_code=${encodeURIComponent(userCode)}`;
   if (session === null) redirect(`/login?next=${encodeURIComponent(returnPath)}`);
 

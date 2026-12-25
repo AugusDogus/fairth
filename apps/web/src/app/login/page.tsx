@@ -18,7 +18,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const oauthQuery = signedOAuthQuery(params);
   const { getRuntime } = await import("@/runtime");
   const { authService } = await getRuntime();
-  const session = await authService.auth.api.getSession({ headers: new Headers(await headers()) });
+  const session = await authService.ownerSession(new Headers(await headers()));
   if (session !== null && oauthQuery === undefined) redirect(next);
 
   return (

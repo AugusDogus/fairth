@@ -181,23 +181,16 @@ describe("web boundaries", () => {
     const { config, cleanup } = await fixture();
     try {
       const proxiedConfig: Config = { ...config, publicBaseUrl: "https://fairth.example-tailnet.ts.net:3443" };
-      expect(sameOrigin(new Request("http://127.0.0.1:3000/actions/login", { headers: { origin: "null" } }), config)).toBe(true);
-      expect(sameOrigin(new Request("http://127.0.0.1:3000/actions/login", {
-        headers: {
-          host: "127.0.0.1:3000",
-          origin: "null",
-          "x-forwarded-host": "fairth.example-tailnet.ts.net:3443",
-          "x-forwarded-proto": "https",
-        },
-      }), proxiedConfig)).toBe(true);
-      expect(sameOrigin(new Request("http://127.0.0.1:3000/actions/login", {
-        headers: {
-          origin: "null",
-          "x-forwarded-host": "attacker.example",
-          "x-forwarded-proto": "https",
-        },
-      }), proxiedConfig)).toBe(false);
-      expect(sameOrigin(new Request("http://127.0.0.1:3000/actions/login", { headers: { origin: "https://attacker.example" } }), config)).toBe(false);
+      const forwarded = { host: "127.0.0.1:3000", "x-forwarded-host": "fairth.example-tailnet.ts.net:3443", "x-forwarded-proto": "https" };
+      const check = (headers: Record<string, string>, target: Config) => sameOrigin(new Request("http://127.0.0.1:3000/actions/login", { headers }), target);
+      expect(check({ origin: config.publicBaseUrl }, config)).toBe(true);
+      expect(check({ ...forwarded, origin: proxiedConfig.publicBaseUrl }, proxiedConfig)).toBe(true);
+      expect(check(forwarded, proxiedConfig)).toBe(true);
+      expect(check({ ...forwarded, "x-forwarded-host": "attacker.example" }, proxiedConfig)).toBe(false);
+      // Another site's page can post with Origin: null, so a matching target address proves nothing.
+      expect(check({ origin: "null" }, config)).toBe(false);
+      expect(check({ ...forwarded, origin: "null" }, proxiedConfig)).toBe(false);
+      expect(check({ origin: "https://attacker.example" }, config)).toBe(false);
     } finally {
       await cleanup();
     }

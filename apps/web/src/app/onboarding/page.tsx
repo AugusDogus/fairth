@@ -28,7 +28,7 @@ export default async function OnboardingPage({ searchParams }: OnboardingPagePro
   const { getRuntime } = await import("@/runtime");
   const requestHeaders = new Headers(await headers());
   const { authService, companionPresence, config } = await getRuntime();
-  const current = await authService.auth.api.getSession({ headers: requestHeaders });
+  const current = await authService.ownerSession(requestHeaders);
   if (current === null) redirect(`/login?next=${encodeURIComponent("/onboarding")}`);
   const companionSessionTokens = authService.activeCompanionSessionTokens(current.user.id);
   const companionReady = (await Promise.all(companionSessionTokens.map((token) => companionPresence.isRecent(token)))).some(Boolean);

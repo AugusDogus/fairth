@@ -15,7 +15,7 @@ export default async function ConsentPage({ searchParams }: ConsentPageProps) {
   const { getRuntime } = await import("@/runtime");
   const requestHeaders = new Headers(await headers());
   const { authService } = await getRuntime();
-  const session = await authService.auth.api.getSession({ headers: requestHeaders });
+  const session = await authService.ownerSession(requestHeaders);
   if (session === null) redirect(oauthQuery === undefined ? "/login" : `/login?${oauthQuery}`);
 
   const request = oauthQuery === undefined

@@ -6,7 +6,8 @@ const workspaceRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const ownerHeaders = [
   { key: "content-security-policy", value: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'" },
-  { key: "referrer-policy", value: "no-referrer" },
+  // Under no-referrer, browsers post Fairth's own forms with Origin: null, which sameOrigin refuses.
+  { key: "referrer-policy", value: "same-origin" },
   { key: "x-content-type-options", value: "nosniff" },
   { key: "x-frame-options", value: "DENY" },
 ];

@@ -6,7 +6,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!sameOrigin(request, config)) {
     return Response.json({ error: "invalid_origin", message: "Reload the AI clients page and submit it from the configured Fairth origin." }, { status: 403 });
   }
-  const session = await authService.auth.api.getSession({ headers: request.headers });
+  const session = await authService.ownerSession(request.headers);
   if (session === null) return redirectWithHeaders(`/login?next=${encodeURIComponent("/ai-clients")}`);
   const body = await request.formData();
   if (!authService.disconnectClient(session.user.id, formString(body, "consentId"))) {

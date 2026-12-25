@@ -6,12 +6,11 @@ export async function POST(request: Request): Promise<Response> {
   if (!sameOrigin(request, config)) {
     return Response.json({ error: "invalid_origin", message: "Reload the devices page and submit it from the configured Fairth origin." }, { status: 403 });
   }
-
+  const session = await authService.ownerSession(request.headers);
+  if (session === null) return redirectWithHeaders(`/login?next=${encodeURIComponent("/devices")}`);
   const body = await request.formData();
-  try {
-    await authService.auth.api.revokeSession({ body: { token: formString(body, "token") }, headers: request.headers });
-    return redirectWithHeaders("/devices");
-  } catch {
+  if (!await authService.revokeSession(session.user.id, formString(body, "sessionId"))) {
     return redirectWithError("/devices", "The session could not be revoked. Reload the page and try again.");
   }
+  return redirectWithHeaders("/devices");
 }
