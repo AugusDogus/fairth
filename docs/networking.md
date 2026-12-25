@@ -17,7 +17,11 @@ The endpoints have different exposure requirements:
 | Web app and upload API, port 3000 | Yes | Optional through authenticated HTTPS |
 | Android viewer, port 6080 | Yes | Never |
 | Android worker health | Fairth container loopback only | Never |
-| ADB | Private Fairth Docker network only | Never |
+| ADB, port 5555 | Fairth Docker network gateway only | Never |
+
+The launcher publishes ADB on the Fairth network's gateway address because
+Android can reject direct traffic from another container. LAN interfaces do not
+listen on it, but any process on the Docker host can connect and control Android.
 
 The Android viewer provides live control of Android and can display Google sign-in.
 It is passwordless by default so it can be embedded in the authenticated onboarding
