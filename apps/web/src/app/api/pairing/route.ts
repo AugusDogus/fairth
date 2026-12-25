@@ -9,7 +9,7 @@ export async function POST(request: Request): Promise<Response> {
       { status: 403 },
     );
   }
-  const session = await authService.auth.api.getSession({ headers: request.headers });
+  const session = await authService.ownerSession(request.headers);
   if (session === null) {
     return Response.json(
       { error: "unauthorized", message: "Sign in to Fairth before pairing a phone." },

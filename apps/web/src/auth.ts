@@ -158,6 +158,14 @@ export function removeLegacyAccountIssuer(database: Database): boolean {
   return true;
 }
 
+/**
+ * Sessions created before Fairth recorded their kind are told apart by the user agent the companion
+ * sends when it pairs, so paired phones keep uploading and the owner stays signed in.
+ */
+function classifyLegacySessions(database: Database): void {
+  database.run("UPDATE session SET kind = CASE WHEN userAgent LIKE 'Fairth Companion/%' THEN 'companion' ELSE 'owner' END WHERE kind IS NULL");
+}
+
 export async function createAuthService(config: Config) {
   await mkdir(config.authDataRoot, { recursive: true });
   const configuredSecret = process.env.BETTER_AUTH_SECRET?.trim();
@@ -220,6 +228,19 @@ export async function createAuthService(config: Config) {
     session: {
       expiresIn: 365 * 24 * 60 * 60,
       updateAge: 7 * 24 * 60 * 60,
+      additionalFields: {
+        // "owner" or "companion". Companion sessions can upload media but not manage the appliance.
+        kind: { type: "string", required: false, input: false },
+      },
+    },
+    databaseHooks: {
+      session: {
+        create: {
+          before: async (session, context) => ({
+            data: { ...session, kind: context?.path === "/device/token" ? "companion" : "owner" },
+          }),
+        },
+      },
     },
     advanced: {
       useSecureCookies: new URL(config.publicBaseUrl).protocol === "https:",
@@ -240,6 +261,7 @@ export async function createAuthService(config: Config) {
 
   const migrations = await getMigrations(auth.options);
   await migrations.runMigrations();
+  classifyLegacySessions(database);
   const activeSessionStatement = database.query<ActiveSession, [string, string]>(`
     SELECT id, createdAt, expiresAt, token, userAgent
     FROM session
@@ -368,6 +390,12 @@ export async function createAuthService(config: Config) {
     return { expiresAt, pairingUri: pairingUri.toString() };
   }
 
+  /** The signed-in owner's session, or null when signed out or holding only a companion's upload session. */
+  async function ownerSession(headers: Headers) {
+    const session = await auth.api.getSession({ headers });
+    return session?.session.kind === "owner" ? session : null;
+  }
+
   /** Better Auth's listSessions endpoint requires a fresh session, so authenticated pages read through this user-scoped query. */
   function activeSessions(userId: string): readonly ActiveSession[] {
     return activeSessionStatement.all(userId, new Date().toISOString());
@@ -423,6 +451,7 @@ export async function createAuthService(config: Config) {
     connectedClients,
     disconnectClient: disconnectClientByConsent,
     isClientConnected,
+    ownerSession,
     purgeUnapprovedClients,
     revokeSession,
     activeCompanionSessionTokens: (userId: string): readonly string[] => activeSessions(userId)

@@ -13,7 +13,7 @@ export default async function DevicesPage({ searchParams }: DevicesPageProps) {
   const { getRuntime } = await import("@/runtime");
   const requestHeaders = new Headers(await headers());
   const { authService } = await getRuntime();
-  const current = await authService.auth.api.getSession({ headers: requestHeaders });
+  const current = await authService.ownerSession(requestHeaders);
   if (current === null) redirect(`/login?next=${encodeURIComponent("/devices")}`);
   const sessions = authService.activeSessions(current.user.id);
 
@@ -23,9 +23,9 @@ export default async function DevicesPage({ searchParams }: DevicesPageProps) {
         <OwnerError message={error} />
         <div className="space-y-2">
           {sessions.map((session) => {
-            const isCurrent = session.token === current.session.token;
+            const isCurrent = session.id === current.session.id;
             return (
-              <Item key={session.token} variant="outline">
+              <Item key={session.id} variant="outline">
                 <ItemMedia variant="icon">
                   {isCurrent ? <ShieldCheckIcon aria-hidden="true" /> : <MonitorSmartphoneIcon aria-hidden="true" />}
                 </ItemMedia>
@@ -40,7 +40,7 @@ export default async function DevicesPage({ searchParams }: DevicesPageProps) {
                     <span className="text-xs font-medium text-muted-foreground">Current browser</span>
                   ) : (
                     <form action="/actions/revoke" method="post">
-                      <input name="token" type="hidden" value={session.token} />
+                      <input name="sessionId" type="hidden" value={session.id} />
                       <Button size="sm" type="submit" variant="destructive">Revoke</Button>
                     </form>
                   )}

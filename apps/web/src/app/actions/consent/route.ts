@@ -9,6 +9,7 @@ export async function POST(request: Request): Promise<Response> {
   }
   const body = await request.formData();
   const oauthQuery = formString(body, "oauth_query");
+  if (await authService.ownerSession(request.headers) === null) return redirectWithHeaders(`/login?${oauthQuery}`);
   const accept = formString(body, "accept") === "true";
   // The OAuth provider checks the owner's session and the signed request, then answers with the
   // client's redirect: an authorization code, or access_denied.

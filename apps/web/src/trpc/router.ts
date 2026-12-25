@@ -12,7 +12,7 @@ export type WebRpcContext = Readonly<{
 const t = initTRPC.context<WebRpcContext>().create();
 
 const ownerProcedure = t.procedure.use(async ({ ctx, next }) => {
-  const session = await ctx.authService.auth.api.getSession({ headers: ctx.headers });
+  const session = await ctx.authService.ownerSession(ctx.headers);
   if (session === null) throw new TRPCError({ code: "UNAUTHORIZED", message: "Sign in as the Fairth owner to continue." });
   return next();
 });
@@ -25,5 +25,3 @@ export const webRpcRouter = t.router({
     reconcileProvisioning: ownerProcedure.mutation(({ ctx }) => createAndroidWorkerClient(ctx.config).reconcileProvisioning.mutate()),
   }),
 });
-
-export type WebRpcRouter = typeof webRpcRouter;

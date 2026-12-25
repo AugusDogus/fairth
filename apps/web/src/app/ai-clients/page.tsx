@@ -13,7 +13,7 @@ export default async function AiClientsPage({ searchParams }: AiClientsPageProps
   const { error } = await searchParams;
   const { getRuntime } = await import("@/runtime");
   const { authService, config } = await getRuntime();
-  const current = await authService.auth.api.getSession({ headers: new Headers(await headers()) });
+  const current = await authService.ownerSession(new Headers(await headers()));
   if (current === null) redirect(`/login?next=${encodeURIComponent("/ai-clients")}`);
   const clients = authService.connectedClients(current.user.id);
 
