@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json --noEmit && bun build src/main.ts src/healthcheck.ts --target bun --outdir dist --sourcemap=external",
+    "build": "tsc -p tsconfig.json --noEmit && bun build src/main.ts --target bun --outdir dist --sourcemap=external",
     "start": "bun dist/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
