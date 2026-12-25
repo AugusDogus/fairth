@@ -54,7 +54,7 @@ scrcpy() { :; }
 
   const deadline = Date.now() + 4000;
   let events = "";
-  while (Date.now() < deadline && !(events.includes("adb connect") && /started|refused/.test(events))) {
+  while (Date.now() < deadline && !(events.includes("adb connect") && events.includes("openbox") && /started|refused/.test(events))) {
     await Bun.sleep(20);
     events = await readFile(log, "utf8");
   }
