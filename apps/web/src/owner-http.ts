@@ -6,7 +6,17 @@ export function formString(body: FormData, name: string): string {
 }
 
 export function safeNext(value: string): string {
-  return value.startsWith("/") && !value.startsWith("//") ? value : "/devices";
+  const fallback = "/devices";
+  if (!value.startsWith("/")) return fallback;
+  try {
+    // Browsers read backslashes as slashes and drop tabs, so check the address they would resolve.
+    const base = "http://fairth.invalid";
+    const url = new URL(value, base);
+    const path = `${url.pathname}${url.search}${url.hash}`;
+    return url.origin === base && !path.startsWith("//") ? path : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function firstHeaderValue(value: string | null): string | undefined {
@@ -29,7 +39,7 @@ function forwardedOrigin(request: Request): string | undefined {
 export function sameOrigin(request: Request, config: Config): boolean {
   const expected = new URL(config.publicBaseUrl).origin;
   const origin = request.headers.get("origin");
-  if (origin !== null && origin !== "null") return origin === expected;
+  if (origin !== null) return origin === expected;
   return forwardedOrigin(request) === expected || new URL(request.url).origin === expected;
 }
 
