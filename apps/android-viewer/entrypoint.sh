@@ -3,7 +3,6 @@
 set -u
 
 adb_endpoint="${ADB_ENDPOINT:-android:5555}"
-adb_connect="${ADB_CONNECT:-true}"
 public_url="${ANDROID_VIEWER_URL:-http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale}"
 viewer_password="${ANDROID_VIEWER_PASSWORD:-}"
 
@@ -18,6 +17,9 @@ trap shutdown INT TERM
 mkdir -p /tmp/fairth
 
 export DISPLAY=:0
+# An unclean stop leaves these in the container, and Xvfb refuses a display
+# whose lock names a PID that is in use again after the restart.
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
 Xvfb :0 -screen 0 540x1200x24 -nolisten tcp &
 until test -S /tmp/.X11-unix/X0; do sleep 0.1; done
 openbox >/tmp/openbox.log 2>&1 &
@@ -35,9 +37,7 @@ printf '%s\n' \
   'Keep this private HTTP service on a trusted LAN or tailnet.'
 
 connect_android() {
-  if test "${adb_connect}" = true; then
-    adb connect "${adb_endpoint}" >/dev/null 2>&1 || true
-  fi
+  adb connect "${adb_endpoint}" >/dev/null 2>&1 || true
   test "$(adb -s "${adb_endpoint}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1"
 }
 
